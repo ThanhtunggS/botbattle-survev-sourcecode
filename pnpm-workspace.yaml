@@ -1,0 +1,18 @@
+allowBuilds:
+  '@taufik-nurrohman/color-picker': true
+  canvas: true
+  dprint: true
+  esbuild: true
+  sharp: true
+  workerd: true
+ignoredOptionalDependencies:
+  - pg-cloudflare
+ignoreWorkspaceRootCheck: true
+minimumReleaseAge: 10080
+packages:
+  - server/
+  - shared/
+  - client/
+  - bot/
+  - tests/
+shellEmulator: true

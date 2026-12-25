@@ -1,0 +1,13 @@
+.git
+.gitignore
+node_modules
+server/node_modules
+client/node_modules
+shared/node_modules
+server/dist
+client/dist
+server/lost_game_data
+server/survev-config.hjson
+*.log
+.DS_Store
+tests

@@ -1,0 +1,30 @@
+services:
+  botbattle-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: survev-botbattle-server
+    restart: unless-stopped
+    environment:
+      PUBLIC_HOST: "${PUBLIC_HOST:-127.0.0.1}"
+      USE_TLS: "${USE_TLS:-false}"
+      API_PORT: "8000"
+      GAME_PORT: "8001"
+      CLIENT_PORT: "3000"
+      FIRST_GAME_PORT: "9000"
+      MAX_GAMES: "${MAX_GAMES:-16}"
+      REGION_ID: "${REGION_ID:-local}"
+      SURVEV_API_KEY: "${SURVEV_API_KEY:-}"
+      SURVEV_IP_SECRET: "${SURVEV_IP_SECRET:-}"
+      FORCE_REWRITE_CONFIG: "true"
+    ports:
+      - "3000:3000"
+      - "8000:8000"
+      - "8001:8001"
+      - "9000-9015:9000-9015"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/api/botbattle/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
