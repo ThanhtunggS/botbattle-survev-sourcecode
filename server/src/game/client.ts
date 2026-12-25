@@ -76,9 +76,27 @@ export class ClientBarn {
     }
 
     addSpectatorClient(socket: ClientSocket<Client>, specData: SpectateTokenData) {
-        const player = this.game.objectRegister.getById(specData.playerId);
+        let target: Player | undefined;
+        if (specData.playerId > 0) {
+            const candidate = this.game.objectRegister.getById(specData.playerId);
+            if (
+                candidate
+                && candidate.__type === ObjectType.Player
+                && !candidate.dead
+                && (!specData.allowedTeamId || candidate.teamId === specData.allowedTeamId)
+            ) {
+                target = candidate;
+            }
+        }
+        if (!target) {
+            target = this.game.playerBarn.livingPlayers.find(
+                (p) => !p.dead && !p.disconnected && (!specData.allowedTeamId || p.teamId === specData.allowedTeamId),
+            ) || this.game.playerBarn.livingPlayers.find(
+                (p) => !p.dead && (!specData.allowedTeamId || p.teamId === specData.allowedTeamId),
+            );
+        }
 
-        if (!player || player.__type !== ObjectType.Player || player.dead) {
+        if (!target) {
             socket.close("player_not_found");
             return;
         }
@@ -88,7 +106,8 @@ export class ClientBarn {
 
         client.specAnon = specData.specAnon;
         client.noSpecCooldown = specData.noSpecCooldown;
-        client.spectating = player;
+        client.spectateTeamId = specData.allowedTeamId;
+        client.spectating = target;
 
         return client;
     }
@@ -327,6 +346,7 @@ export class Client {
     private _specAction = SpectateAction.None;
     specAnon = false;
     noSpecCooldown = false;
+    spectateTeamId?: number;
 
     spectateNewPlayerTicker = 0;
 
@@ -782,6 +802,12 @@ export class Client {
             return !p.dead;
         };
 
+        if (this.spectateTeamId) {
+            return this.game.playerBarn.players.filter(
+                (p) => p.teamId === this.spectateTeamId && shouldSpectate(p),
+            );
+        }
+
         if (this.shouldSpectateTeam()) {
             const team = this.player!.team ?? this.player!.group!;
 
@@ -811,6 +837,9 @@ export class Client {
     }
 
     getNewPlayerToSpectate(): Player {
+        if (this.spectateTeamId) {
+            return this.getSpectablePlayers()[0];
+        }
         const spectateTeam = this.shouldSpectateTeam();
         let killer: Player | undefined = undefined;
         const player = this.spectating || this.player;
@@ -840,7 +869,8 @@ export class Client {
                     target &&
                     target.__type === ObjectType.Player &&
                     !target.dead &&
-                    target !== this.player
+                    target !== this.player &&
+                    (!this.spectateTeamId || target.teamId === this.spectateTeamId)
                 ) {
                     this.spectating = target;
                     this._specAction = SpectateAction.None;

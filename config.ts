@@ -47,7 +47,7 @@ export function getConfig(isProduction: boolean, dir: string) {
             errorLogs: true,
         },
         database: {
-            enabled: true,
+            enabled: false,
             host: "127.0.0.1",
             user: "survev",
             password: "survev",
@@ -62,7 +62,7 @@ export function getConfig(isProduction: boolean, dir: string) {
         },
         captchaEnabled: false,
         cachingEnabled: false,
-        rateLimitsEnabled: isProduction,
+        rateLimitsEnabled: false,
         uniqueInGameNames: true,
         debug: {
             spawnMode: "default",
@@ -72,7 +72,7 @@ export function getConfig(isProduction: boolean, dir: string) {
         },
         defaultItems: {},
         bots: {
-            enabled: isDev,
+            enabled: false,
             count: 10,
             name: "SurvevBot",
             tickRateHz: 20,
@@ -102,9 +102,26 @@ export function getConfig(isProduction: boolean, dir: string) {
         const configText = fs.readFileSync(configPath).toString();
         localConfig = hjson.parse(configText);
     } else {
-        console.log("Config file doesn't exist... creating");
+        console.log("Config file doesn't exist... creating BotBattle-ready default");
         localConfig = {
-            // always specify default random keys..
+            // Ready-to-run defaults without requiring PostgreSQL or interactive setup
+            database: {
+                enabled: false,
+            },
+            gameServer: {
+                apiServerUrl: `http://127.0.0.1:${config.apiServer.port}`,
+                thisRegion: "local",
+            },
+            regions: {
+                local: {
+                    https: false,
+                    address: `127.0.0.1:${config.gameServer.port}`,
+                    l10n: "index-local",
+                },
+            },
+            bots: {
+                enabled: false,
+            },
             secrets: {
                 SURVEV_API_KEY: randomBytes(64).toString("base64"),
                 SURVEV_IP_SECRET: randomBytes(32).toString("base64"),
@@ -176,8 +193,8 @@ export function getConfig(isProduction: boolean, dir: string) {
     const baseUrl = new URL(config.oauthRedirectURI);
 
     if (!config.gameServer.apiServerUrl) {
-        // same as above, provide a more accurate default value if not set manually
-        config.gameServer.apiServerUrl = `http://${config.apiServer.host}:${config.apiServer.port}`;
+        const apiConnectHost = config.apiServer.host === "0.0.0.0" ? "127.0.0.1" : config.apiServer.host;
+        config.gameServer.apiServerUrl = `http://${apiConnectHost}:${config.apiServer.port}`;
     }
 
     const googleLogin = !!(

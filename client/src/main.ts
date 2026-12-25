@@ -2,6 +2,7 @@ import $ from "jquery";
 import * as PIXI from "pixi.js-legacy";
 import { GameConfig } from "../../shared/gameConfig.ts";
 import * as net from "../../shared/net/net.ts";
+import { SpectateAction } from "../../shared/net/spectateMsg.ts";
 import type {
     FindGameBody,
     FindGameError,
@@ -102,6 +103,8 @@ export class Application {
     checkedPingTest = false;
     hasFocus = true;
     newsDisplayed = true;
+    isCommanderEmbed = false;
+    private _cmdEmbedBridgeBound = false;
 
     updateLogoBasedOnLanguage(lang: string) {
         const header = $("#start-row-header");
@@ -148,6 +151,7 @@ export class Application {
     tryLoad() {
         if (this.domContentLoaded && this.configLoaded && !this.initialized) {
             this.initialized = true;
+            this.setupCommanderEmbedIfRequested();
             // this should be this.config.config.teamAutofill = true???
             // this.config.teamAutoFill = true;
             if (device.mobile) {
@@ -382,6 +386,9 @@ export class Application {
                 this.onResize();
                 this.findGameAttempts = 0;
                 this.ambience.onGameStart();
+                if (this.isCommanderEmbed && window !== window.parent) {
+                    window.parent.postMessage({ type: "cmd_bridge_ready" }, "*");
+                }
             };
             const onQuit = (errMsg?: GameWsDisconnectReason) => {
                 this.currentSpectateGameId = "";
@@ -854,6 +861,61 @@ export class Application {
         joinGameImpl(urls, matchData);
     }
 
+    setupCommanderEmbedIfRequested() {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("embed") !== "commander") return;
+        this.isCommanderEmbed = true;
+        (window as unknown as { __cmdEmbed?: boolean }).__cmdEmbed = true;
+
+        if (!document.getElementById("cmd-embed-style")) {
+            const style = document.createElement("style");
+            style.id = "cmd-embed-style";
+            style.textContent = `
+                html, body { background: #08121e !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
+                #start-menu-wrapper, #start-main, #start-bottom-left, #start-bottom-middle, #start-bottom-right,
+                #start-top-left, #start-top-right, #ui-spectate-options-wrapper, #ui-top-left, #ui-top-center-wrapper,
+                #ui-top-right, #ui-bottom-center-0, #ui-bottom-center-left, #ui-bottom-center-right, #ui-bottom-right,
+                #ui-kill-leader-wrapper, #ui-killfeed-wrapper, #ui-game-menu, #ui-stats, #ui-ai-spectate-hud,
+                #ai-spectate-canvas, #ui-map-wrapper, #ui-big-map-wrapper, #ui-spectate-stats, #ui-team-indicators,
+                #modal-notification, #modal-refresh, #modal-ip-banned, #ui-server-perf-panel, #ui-leaderboard-wrapper,
+                #ui-role-menu-wrapper, #ui-perk-menu-wrapper, #ui-kill-leader-msg-wrapper, #game-touch-area {
+                    display: none !important;
+                    visibility: hidden !important;
+                    pointer-events: none !important;
+                }
+                #game-area-wrapper { display: block !important; width: 100vw !important; height: 100vh !important; }
+                #cvs { display: block !important; width: 100vw !important; height: 100vh !important; }
+            `;
+            document.head.appendChild(style);
+        }
+
+        if (!this._cmdEmbedBridgeBound) {
+            this._cmdEmbedBridgeBound = true;
+            window.addEventListener("message", (ev) => {
+                const msg = ev.data;
+                if (!msg || typeof msg !== "object") return;
+                if (msg.type === "cmd_select_player") {
+                    const pid = Number(msg.playerId);
+                    if (this.game?.m_uiManager && pid > 0) {
+                        this.game.m_uiManager.specTargetId = pid;
+                        this.game.m_uiManager.specAction = SpectateAction.SelectPlayer;
+                    }
+                } else if (msg.type === "cmd_step_player") {
+                    if (this.game?.m_uiManager) {
+                        this.game.m_uiManager.specAction = msg.dir < 0 ? SpectateAction.Prev : SpectateAction.Next;
+                    }
+                } else if (msg.type === "cmd_set_audio") {
+                    const vol = msg.muted ? 0 : Math.max(0, Math.min(1, Number(msg.volume ?? 0.5)));
+                    this.audioManager.setMasterVolume(vol);
+                } else if (msg.type === "cmd_ping_bridge") {
+                    if (window !== window.parent) {
+                        window.parent.postMessage({ type: "cmd_bridge_ready" }, "*");
+                    }
+                }
+            });
+        }
+    }
+
     tryJoinGameFromParam() {
         const params = new URLSearchParams(window.location.search);
         if (params.has("u") && params.has("jt")) {
@@ -869,6 +931,23 @@ export class Application {
 
             params.delete("u");
             params.delete("jt");
+            window.history.pushState(
+                "",
+                "",
+                params.size ? `${window.location.pathname}?${params.toString()}` : window.location.pathname,
+            );
+        } else if (params.has("spectate") && params.has("ws")) {
+            try {
+                const joinToken = params.get("spectate")!;
+                const wsUrl = params.get("ws")!;
+                this!.joinGame({ urls: [wsUrl], joinToken });
+            } catch (e) {
+                console.error("Failed to parse spectate params:", e);
+                this.onJoinGameError("join_game_failed");
+            }
+
+            params.delete("spectate");
+            params.delete("ws");
             window.history.pushState(
                 "",
                 "",

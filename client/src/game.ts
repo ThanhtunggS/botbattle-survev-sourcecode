@@ -446,6 +446,18 @@ export class Game {
             this.m_camera.m_zoom,
             this.m_camera.m_targetZoom,
         );
+        if (window !== window.parent && (window as unknown as { __cmdEmbed?: boolean }).__cmdEmbed === true) {
+            window.parent.postMessage({
+                type: "cmd_cam_sync",
+                camX: this.m_camera.m_pos.x,
+                camY: this.m_camera.m_pos.y,
+                z: this.m_camera.m_z(),
+                screenW: this.m_camera.m_screenWidth,
+                screenH: this.m_camera.m_screenHeight,
+                activePlayerId: this.m_activeId,
+                spectating: this.m_spectating,
+            }, "*");
+        }
         this.m_audioManager.cameraPos = v2.copy(this.m_camera.m_pos);
         if (this.m_input.keyPressed(Key.Escape)) {
             this.m_uiManager.toggleEscMenu();

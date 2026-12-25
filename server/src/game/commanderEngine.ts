@@ -176,10 +176,14 @@ export function computePresetFormationPositions(
     zone: DeploymentZoneData,
     count: number,
     preset: "arc" | "three_prong" | "spearhead" | "scatter",
+    spacing: "tight" | "normal" | "wide" = "normal",
 ): Vec2[] {
     const n = Math.max(0, count);
     if (n === 0) return [];
     const { center, spanForward, spanSide } = getZoneCenterAndSpan(zone);
+    const spMul = spacing === "tight" ? 0.65 : spacing === "wide" ? 1.35 : 1.0;
+    const effForward = spanForward * spMul;
+    const effSide = spanSide * spMul;
     const fwd = v2.normalizeSafe(zone.forwardDir, { x: 1, y: 0 });
     const right = { x: -fwd.y, y: fwd.x };
     const out: Vec2[] = [];
@@ -200,21 +204,21 @@ export function computePresetFormationPositions(
             const colIdx = Math.floor(i / rows);
             const colsInRow = Math.ceil((n - row) / rows);
             const t = colsInRow <= 1 ? 0 : (colIdx / (colsInRow - 1)) * 2 - 1;
-            const sOff = t * (spanSide * 0.44);
-            const arcCurve = (1 - t * t) * (spanForward * 0.24);
-            const fOff = spanForward * 0.14 + arcCurve - row * 12;
+            const sOff = t * (effSide * 0.44);
+            const arcCurve = (1 - t * t) * (effForward * 0.24);
+            const fOff = effForward * 0.14 + arcCurve - row * (12 * spMul);
             out.push(toWorld(fOff, sOff));
         }
     } else if (preset === "three_prong") {
-        const wingOffsets = [-spanSide * 0.34, 0, spanSide * 0.34];
+        const wingOffsets = [-effSide * 0.34, 0, effSide * 0.34];
         for (let i = 0; i < n; i++) {
             const w = i % 3;
             const local = Math.floor(i / 3);
             const cols = 4;
             const col = local % cols;
             const row = Math.floor(local / cols);
-            const sOff = wingOffsets[w] + (col - (cols - 1) * 0.5) * 6.5;
-            const fOff = (w === 1 ? spanForward * 0.28 : spanForward * 0.16) - row * 6.5;
+            const sOff = wingOffsets[w] + (col - (cols - 1) * 0.5) * (6.5 * spMul);
+            const fOff = (w === 1 ? effForward * 0.28 : effForward * 0.16) - row * (6.5 * spMul);
             out.push(toWorld(fOff, sOff));
         }
     } else if (preset === "spearhead") {
@@ -222,9 +226,9 @@ export function computePresetFormationPositions(
         let row = 0;
         while (placed < n) {
             const inRow = Math.min(n - placed, 1 + row * 2);
-            const fOff = spanForward * 0.32 - row * 8.5;
+            const fOff = effForward * 0.32 - row * (8.5 * spMul);
             for (let c = 0; c < inRow; c++) {
-                const sOff = (c - (inRow - 1) * 0.5) * 7.5;
+                const sOff = (c - (inRow - 1) * 0.5) * (7.5 * spMul);
                 out.push(toWorld(fOff, sOff));
                 placed++;
             }
@@ -232,14 +236,14 @@ export function computePresetFormationPositions(
         }
     } else {
         // scatter evenly across zone
-        const cols = Math.max(1, Math.ceil(Math.sqrt(n * (spanSide / Math.max(1, spanForward)))));
+        const cols = Math.max(1, Math.ceil(Math.sqrt(n * (effSide / Math.max(1, effForward)))));
         const rows = Math.max(1, Math.ceil(n / cols));
         for (let i = 0; i < n; i++) {
             const r = Math.floor(i / cols);
             const c = i % cols;
             const sNorm = cols <= 1 ? 0 : c / (cols - 1) - 0.5;
             const fNorm = rows <= 1 ? 0 : r / (rows - 1) - 0.5;
-            out.push(toWorld(fNorm * spanForward * 0.88, sNorm * spanSide * 0.88));
+            out.push(toWorld(fNorm * effForward * 0.88, sNorm * effSide * 0.88));
         }
     }
     return out;
@@ -272,9 +276,12 @@ export function applyCommanderActionToGame(game: Game, msg: CommanderActionPriva
         };
 
         if (msg.preset) {
-            const positions = computePresetFormationPositions(zone, owned.length, msg.preset);
-            for (let i = 0; i < owned.length; i++) {
-                movePlayerTo(owned[i], positions[i]);
+            const targetUnits = Array.isArray(msg.botUnitIds) && msg.botUnitIds.length > 0
+                ? owned.filter((p) => p.botUnitId && msg.botUnitIds!.includes(p.botUnitId))
+                : owned;
+            const positions = computePresetFormationPositions(zone, targetUnits.length, msg.preset, msg.spacing || "normal");
+            for (let i = 0; i < targetUnits.length; i++) {
+                movePlayerTo(targetUnits[i], positions[i]);
             }
         } else if (Array.isArray(msg.placements) && msg.placements.length > 0) {
             const byUnit = new Map<string, (typeof owned)[number]>();
@@ -312,7 +319,33 @@ export function applyCommanderActionToGame(game: Game, msg: CommanderActionPriva
         return;
     }
 
-    if (msg.action === "order" && msg.order) {
+    if (msg.action === "order") {
+        if (Array.isArray(msg.unitOrders) && msg.unitOrders.length > 0) {
+            const byUnit = new Map<string, (typeof game.playerBarn.players)[number]>();
+            for (const p of game.playerBarn.players) {
+                if (!p.dead && p.commanderId === msg.commanderId && p.botUnitId) {
+                    byUnit.set(p.botUnitId, p);
+                }
+            }
+            for (const item of msg.unitOrders) {
+                const p = byUnit.get(item.botUnitId);
+                if (!p) continue;
+                if (item.stance === "free") {
+                    p.commanderOrder = null;
+                } else if (typeof item.x === "number" && typeof item.y === "number") {
+                    p.commanderOrder = {
+                        orderId: Number(item.orderId) || Date.now(),
+                        stance: item.stance,
+                        x: Math.round(item.x * 10) / 10,
+                        y: Math.round(item.y * 10) / 10,
+                        radius: Math.max(4, Number(item.radius) || (item.stance === "hold" ? 14 : 10)),
+                    };
+                }
+            }
+            game.updateData();
+            return;
+        }
+        if (!msg.order) return;
         const ids = Array.isArray(msg.botUnitIds) ? new Set(msg.botUnitIds) : null;
         if (!ids || ids.size === 0) return;
         for (const p of game.playerBarn.players) {

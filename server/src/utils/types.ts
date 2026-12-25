@@ -113,6 +113,7 @@ export const zCommanderActionPrivateBody = z.object({
     expectedCommanderIds: z.array(z.string().max(64)).optional(),
     ready: z.boolean().optional(),
     preset: z.enum(["arc", "three_prong", "spearhead", "scatter"]).optional(),
+    spacing: z.enum(["tight", "normal", "wide"]).optional(),
     placements: z.array(
         z.object({
             botUnitId: z.string().max(80),
@@ -128,6 +129,16 @@ export const zCommanderActionPrivateBody = z.object({
         y: z.number().optional(),
         radius: z.number().optional(),
     }).optional(),
+    unitOrders: z.array(
+        z.object({
+            botUnitId: z.string().max(80),
+            orderId: z.number(),
+            stance: z.enum(["attack_move", "force_march", "hold", "free"]),
+            x: z.number().optional(),
+            y: z.number().optional(),
+            radius: z.number().optional(),
+        }),
+    ).optional(),
 });
 
 export type CommanderActionPrivateBody = z.infer<typeof zCommanderActionPrivateBody>;

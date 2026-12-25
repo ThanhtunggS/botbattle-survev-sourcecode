@@ -3472,6 +3472,10 @@ export class Player extends BaseGameObject {
     handleInput(msg: net.InputMsg): void {
         if (this.dead) return;
         if (this.game.map.perkMode && !this.role) return;
+        if (this.game.isCommanderMode && this.game.commanderPhase === "deployment") {
+            this.dirNew = v2.normalizeSafe(msg.toMouseDir);
+            return;
+        }
 
         this.dirNew = v2.normalizeSafe(msg.toMouseDir);
 
@@ -4317,6 +4321,7 @@ export class Player extends BaseGameObject {
     dropItem(dropMsg: net.DropItemMsg): void {
         if (this.dead) return;
         if (this.game.map.perkMode && !this.role) return;
+        if (this.game.isCommanderMode && this.game.commanderPhase === "deployment") return;
 
         const itemDef = GameObjectDefs.typeToDefSafe(dropMsg.item) as LootDef | undefined;
         if (!itemDef) return;
@@ -4457,6 +4462,7 @@ export class Player extends BaseGameObject {
     emoteFromMsg(msg: net.EmoteMsg) {
         if (this.dead) return;
         if (this.game.map.perkMode && !this.role) return;
+        if (this.game.isCommanderMode && this.game.commanderPhase === "deployment") return;
         if (this.emoteHardTicker > 0) return;
 
         const emoteMsg = msg as net.EmoteMsg;

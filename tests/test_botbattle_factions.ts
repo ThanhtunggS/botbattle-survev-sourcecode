@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { BotBattleLobby, maxAllowedBotsPerFaction } from "../server/src/api/botBattleLobby.ts";
-import { buildFactionCommanderView, computePlayerVisionRad } from "../server/src/game/commanderEngine.ts";
+import { applyCommanderActionToGame, buildFactionCommanderView, computePlayerVisionRad } from "../server/src/game/commanderEngine.ts";
 import { Game } from "../server/src/game/game.ts";
+import { SpectateAction } from "../shared/net/spectateMsg.ts";
 import { GameConfig, TeamMode } from "../shared/gameConfig.ts";
 import { v2 } from "../shared/utils/v2.ts";
 
@@ -389,5 +390,140 @@ assert.equal((sr1 as any).matched, false, "ranked_commander must not match casua
 assert.equal((sr2 as any).matched, false, "casual_commander must not match casual_normal");
 assert.equal((sr3 as any).matched, false, "casual_normal must wait for another casual_normal");
 console.log("[PASS] 3 independent matchmaking queues verified!");
+
+console.log("=== Test 7: Sticky Party Elimination, Mode Isolation & Deployment Input Freeze ===");
+const spA = lobby.createOrGetParty({ commanderId: "sp_a", name: "Alice", queueMode: "ranked_commander" });
+lobby.addMemberToParty(spA.id, { commanderId: "sp_b", name: "Bob" });
+assert.equal(spA.members.size, 2);
+
+// Alice explicitly leaves party -> Bob becomes solo leader, Alice is completely gone
+lobby.leaveParty("sp_a");
+assert.equal(spA.members.has("sp_a"), false, "Alice must be removed from old party");
+assert.equal(spA.members.size, 1, "Bob must remain alone");
+assert.equal(spA.leaderId, "sp_b", "Leadership must transfer to Bob");
+
+// Alice switches to casual_normal -> brand new solo party without Bob
+const spANormal = lobby.createOrGetParty({ commanderId: "sp_a", name: "Alice", queueMode: "casual_normal" });
+assert.notEqual(spANormal.id, spA.id, "Alice must get a new party in casual_normal");
+assert.equal(spANormal.members.size, 1, "Alice's new party must NOT contain Bob");
+assert.equal(spANormal.members.has("sp_b"), false);
+
+// Alice joins Bob again, then creates a Custom Room -> Alice MUST be ejected from Bob's party
+lobby.addMemberToParty(spA.id, { commanderId: "sp_a", name: "Alice" });
+assert.equal(spA.members.size, 2);
+const { room: customAfterParty } = lobby.createRoom({ hostName: "Alice", commanderId: "sp_a", factionCount: 2, maxBotsPerFaction: 5 });
+assert.equal(spA.members.has("sp_a"), false, "Creating a custom room must remove player from old party");
+assert.equal(spA.members.size, 1, "Bob must be alone again after Alice creates custom room");
+lobby.leaveRoom(customAfterParty.code, "sp_a");
+
+// Fallback ghost cleanup: even if onlineCommanders deleted without pointer, leaveParty scans & removes!
+const spGhost = lobby.createOrGetParty({ commanderId: "sp_ghost_host", name: "Host", queueMode: "casual_commander" });
+lobby.addMemberToParty(spGhost.id, { commanderId: "sp_ghost_b", name: "GhostB" });
+lobby.onlineCommanders.delete("sp_ghost_b");
+lobby.leaveParty("sp_ghost_b");
+assert.equal(spGhost.members.has("sp_ghost_b"), false, "Fallback scan must purge ghost member even without onlineCommanders entry");
+
+// Deployment handleInput freeze: verify movement/shoot/inputs ignored during deployment
+const depGame = new Game("test-dep-input", {
+    mapName: "main",
+    teamMode: TeamMode.Squad,
+    botBattle: { enabled: true, roomCode: "DEP01", factionCount: 2, maxBotsPerFaction: 10, battleMode: "commander" },
+});
+const depTeam = depGame.playerBarn.teams[0];
+const { group: depGrp } = depGame.playerBarn.getGroupAndTeam({ playerCount: 1, groupHashToJoin: "", autoFill: false }, 1)!;
+const depP = depGame.playerBarn.addTestPlayer({ name: "DepBot", pos: v2.create(200, 200), group: depGrp, team: depTeam });
+depP.handleInput({
+    seq: 1, moveLeft: false, moveRight: true, moveUp: true, moveDown: false,
+    shootStart: true, shootHold: true, portrait: false, touchMoveActive: false,
+    touchMoveDir: v2.create(1, 0), touchMoveLen: 255, toMouseDir: v2.create(0, 1), toMouseLen: 10,
+    inputs: [GameConfig.Input.Loot], useItem: "",
+} as any);
+assert.equal(depP.moveRight, false, "Deployment handleInput must ignore moveRight");
+assert.equal(depP.shootStart, false, "Deployment handleInput must ignore shootStart");
+assert.deepEqual(depP.dirNew, { x: 0, y: 1 }, "Deployment handleInput still updates aim direction safely");
+console.log("[PASS] Sticky party elimination, cross-mode isolation, ghost purge & deployment handleInput freeze verified!");
+
+console.log("=== Test 8: Commander 2.0 Faction-Locked Spectate, Fallback & unitOrders ===");
+const spGame = new Game("test-cmd2-spec", {
+    mapName: "main",
+    teamMode: TeamMode.Squad,
+    botBattle: { enabled: true, roomCode: "CMD20", factionCount: 2, maxBotsPerFaction: 10, battleMode: "commander" },
+});
+spGame.commanderPhase = "combat";
+const t1 = spGame.playerBarn.teams[0];
+const t2 = spGame.playerBarn.teams[1];
+const { group: g1 } = spGame.playerBarn.getGroupAndTeam({ playerCount: 2, groupHashToJoin: "", autoFill: false }, 1)!;
+const { group: g2 } = spGame.playerBarn.getGroupAndTeam({ playerCount: 1, groupHashToJoin: "", autoFill: false }, 2)!;
+const allyA = spGame.playerBarn.addTestPlayer({ name: "RL5_01", pos: v2.create(220, 220), group: g1, team: t1 });
+const allyB = spGame.playerBarn.addTestPlayer({ name: "RL5_02", pos: v2.create(240, 240), group: g1, team: t1 });
+const enemyA = spGame.playerBarn.addTestPlayer({ name: "Enemy_01", pos: v2.create(720, 720), group: g2, team: t2 });
+allyA.commanderId = "cmd1";
+allyA.botUnitId = "u_rl5_1";
+allyB.commanderId = "cmd1";
+allyB.botUnitId = "u_rl5_2";
+enemyA.commanderId = "cmd2";
+enemyA.botUnitId = "u_en_1";
+
+// Verify faction-locked spectator client
+let closedReason: string | null = null;
+const fakeSocket: any = {
+    ip: () => "127.0.0.1",
+    closed: () => closedReason !== null,
+    close: (r: string) => { closedReason = r; },
+    setUserData: () => {},
+    getUserData: () => undefined,
+};
+// Dead/non-existent target ID must fall back to alive ally in allowedTeamId=1
+const specClient = spGame.clientBarn.addSpectatorClient(fakeSocket, {
+    playerId: 999999,
+    specAnon: true,
+    noSpecCooldown: true,
+    allowedTeamId: 1,
+})!;
+assert.equal(closedReason, null, "Spectator socket must NOT close when alive ally exists");
+assert.equal(specClient.spectating?.teamId, 1, "Fallback spectator must land on allowedTeamId=1");
+
+const spectable = specClient.getSpectablePlayers();
+assert.ok(spectable.length === 2 && spectable.every((p) => p.teamId === 1), "getSpectablePlayers must only return faction 1 allies");
+
+// Attempt to switch to enemy via SelectPlayer -> must be blocked!
+specClient.handleSpectateMsg({ action: SpectateAction.SelectPlayer, targetId: enemyA.__id } as any);
+assert.equal(specClient.spectating?.teamId, 1, "SelectPlayer must reject enemy playerId when allowedTeamId=1");
+
+// Switch to valid ally B -> allowed!
+specClient.handleSpectateMsg({ action: SpectateAction.SelectPlayer, targetId: allyB.__id } as any);
+assert.equal(specClient.spectating?.__id, allyB.__id, "SelectPlayer must allow valid same-faction ally");
+
+// Verify per-unit formation orders (`unitOrders`)
+applyCommanderActionToGame(spGame, {
+    gameId: spGame.id,
+    action: "order",
+    commanderId: "cmd1",
+    factionId: 1,
+    unitOrders: [
+        { botUnitId: "u_rl5_1", orderId: 101, stance: "attack_move", x: 310, y: 320, radius: 10 },
+        { botUnitId: "u_rl5_2", orderId: 101, stance: "hold", x: 350, y: 360, radius: 14 },
+    ],
+});
+assert.deepEqual(allyA.commanderOrder, { orderId: 101, stance: "attack_move", x: 310, y: 320, radius: 10 });
+assert.deepEqual(allyB.commanderOrder, { orderId: 101, stance: "hold", x: 350, y: 360, radius: 14 });
+assert.equal(enemyA.commanderOrder, null, "Enemy must never receive cmd1 unitOrders");
+
+// Verify targeted deploy preset (`botUnitIds` + `spacing`)
+spGame.commanderPhase = "deployment";
+const enemyStart = { x: enemyA.pos.x, y: enemyA.pos.y };
+const allyBStart = { x: allyB.pos.x, y: allyB.pos.y };
+applyCommanderActionToGame(spGame, {
+    gameId: spGame.id,
+    action: "deploy",
+    commanderId: "cmd1",
+    factionId: 1,
+    preset: "spearhead",
+    spacing: "tight",
+    botUnitIds: ["u_rl5_1"],
+});
+assert.deepEqual({ x: allyB.pos.x, y: allyB.pos.y }, allyBStart, "Targeted deploy preset must leave unselected ally untouched");
+assert.deepEqual({ x: enemyA.pos.x, y: enemyA.pos.y }, enemyStart, "Targeted deploy preset must leave enemy untouched");
+console.log("[PASS] Commander 2.0 faction-locked spectate, fallback, unitOrders & targeted deploy verified!");
 
 process.exit(0);

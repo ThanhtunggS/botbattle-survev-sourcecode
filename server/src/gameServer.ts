@@ -422,6 +422,7 @@ app.post("/private/create_botbattle_game", async (res, req) => {
 const zSpectatePlayerPrivateBody = z.object({
     gameId: z.string(),
     playerId: z.number().optional().default(0),
+    allowedTeamId: z.number().int().min(1).max(5).optional(),
 });
 
 app.post("/private/commander_action", async (res, req) => {
@@ -462,7 +463,7 @@ app.post("/private/spectate_player", async (res, req) => {
 
     try {
         const body = await uwsHelpers.getJsonBody(res, zSpectatePlayerPrivateBody);
-        const result = server.manager.spectatePlayerInGame(body.gameId, body.playerId);
+        const result = server.manager.spectatePlayerInGame(body.gameId, body.playerId, body.allowedTeamId);
         if ("error" in result) {
             uwsHelpers.returnJson(res, { error: result.error });
             return;

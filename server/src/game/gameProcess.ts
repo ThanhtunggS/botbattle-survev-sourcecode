@@ -425,15 +425,15 @@ setInterval(() => {
     }
 }, 5000);
 
-// Fast live-spectate snapshot update (4 Hz for Commander RTS, 2 Hz otherwise)
+// Fast live-spectate snapshot update (10 Hz for Commander RTS, 2 Hz otherwise)
 let _snapshotTick = 0;
 setInterval(() => {
     if (!game || game.stopped) return;
     _snapshotTick++;
-    if (game.isCommanderMode || _snapshotTick % 2 === 0) {
+    if (game.isCommanderMode || _snapshotTick % 5 === 0) {
         game.updateData();
     }
-}, 250);
+}, 100);
 
 let setGameInterval: (cb: () => void, time: number) => void = setInterval;
 if (platform() === "win32") {
@@ -498,8 +498,8 @@ const app = Config.gameServer.ssl
     })
     : App();
 
-const gameHTTPRateLimit = new HTTPRateLimit(5, 1000);
-const gameWsRateLimit = new WebSocketRateLimit(500, 1000, 5);
+const gameHTTPRateLimit = new HTTPRateLimit(120, 1000);
+const gameWsRateLimit = new WebSocketRateLimit(500, 1000, 256);
 
 app.ws<GameSocketData>("/play", {
     idleTimeout: 30,

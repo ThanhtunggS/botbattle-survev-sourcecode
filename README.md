@@ -1,81 +1,70 @@
-<div align="center">
-    <img src="./client/public/img/survev_logo_full.png" alt="Survev logo" style="height: 200px;">
-</div>
-<hr />
-<div align="center">
-    <img src="https://img.shields.io/badge/node.js%20-%235FA04E.svg?style=for-the-badge&logo=nodedotjs&logoColor=white">
-    <img src="https://img.shields.io/badge/typescript-%233178C6?style=for-the-badge&logo=typescript&logoColor=white">
-    <img src="https://img.shields.io/badge/hono-%23E36002.svg?style=for-the-badge&logo=hono&logoColor=white">
-    <img src="https://img.shields.io/badge/jquery-%230769AD.svg?style=for-the-badge&logo=jquery&logoColor=white">
-    <img src="https://img.shields.io/badge/drizzle-%23C5F74F?style=for-the-badge&logo=drizzle&logoColor=black">
-    <img src="https://img.shields.io/badge/vite-%23646CFF.svg?style=for-the-badge&logo=vite&logoColor=white">
-</div>
-<br />
-<div align="center">
-    Open-source recreation of 2D top-down battle royale surviv.io.
-</div>
-<br />
+# Survev Bot Battle Server (`botbattle-survev-sourcecode`)
 
-## Development
-Start the client dev server using `pnpm dev:client` and API / game servers with `pnpm dev:server`,  
-or traverse into client and server directories individually to run `pnpm dev` in each.
+Server chuyên dụng cho **Survev Bot Battle** — hỗ trợ **Đấu Hạng & Đấu Thường Commander Mode** (dàn trận 2 phút, Fog of War phía server theo ống ngắm, bo 15 phút), **Normal Battle 60 vs 60**, **Custom Battle 2–5 phe (tối đa 120 bot)**, bản đồ mở rộng `960×960`, không yêu cầu PostgreSQL hay cấu hình thủ công.
 
-### Database and accounts
-Accounts are optional, they require a PostgreSQL database, to disable them add `database: { enabled: false }` to `survev-config.hjson`.
+---
 
-After installing [PostgreSQL](https://www.postgresql.org), start the service and create a database:
-```sh
-sudo -u postgres initdb --locale=C.UTF-8 --encoding=UTF8 -D /var/lib/postgres/data --data-checksums
+## Cài đặt & Chạy Ngay (1 Lệnh Duy Nhất — Linux / Ubuntu 22, 24, 26 / Debian / Oracle ARM)
 
-systemctl enable --now postgresql.service
+Không cần tự cài Node.js, pnpm hay PostgreSQL. Chạy đúng 1 lệnh này từ máy trắng tinh:
 
-sudo -u postgres createuser survev
-sudo -u postgres createdb survev -O survev
+```bash
+git clone <URL_REPO_CUA_BAN> botbattle-survev-sourcecode && cd botbattle-survev-sourcecode && chmod +x setup_and_run_linux.sh && ./setup_and_run_linux.sh
 ```
 
-Then populate the database with the schema:
-```sh
-cd server
+> Nếu đã clone sẵn repo rồi, chỉ cần chạy:
+> ```bash
+> cd botbattle-survev-sourcecode && chmod +x setup_and_run_linux.sh && ./setup_and_run_linux.sh
+> ```
 
-# Run this everytime you make changes to schema.ts.
-pnpm run db:generate
-pnpm run db:migrate
+**Script tự động làm toàn bộ:**
+1. Cài công cụ hệ thống còn thiếu (`curl`, `git`, `xz-utils`, `tar`, `ca-certificates`).
+2. Tự tải **Node.js v22 LTS** (tự nhận diện `x86_64` hoặc `ARM64` Oracle Cloud) vào `~/.local/node-v22` nếu máy chưa có hoặc bản Node cũ.
+3. Tự kích hoạt `pnpm`, cài toàn bộ thư viện (`pnpm install`) và build `server` (+ Web Spectate `client`).
+4. Tự tạo `survev-config.hjson` chuẩn Bot Battle (tắt database, bật region `local`, sinh khóa bảo mật ngẫu nhiên) và khởi chạy đồng thời **API/Lobby (`:8000`) + GameServer (`:8001` & `9000–9015`) + Web Spectate (`:3000`)**.
 
-# Start the server
-pnpm run dev
-# or
-# pnpm run dev:api
-# pnpm run dev:game
+- **Chỉ cài đặt chưa chạy ngay:** `./setup_and_run_linux.sh --install-only`
+- **Chạy cho bạn bè / VPS / Oracle Cloud (truyền IP công khai):**
+  ```bash
+  PUBLIC_HOST=<IP_HOAC_DOMAIN_CUA_BAN> FORCE_REWRITE_CONFIG=true ./setup_and_run_linux.sh
+  ```
+- **Kiểm tra server đã sẵn sàng:**
+  ```bash
+  curl http://127.0.0.1:8000/api/botbattle/health
+  ```
+  Trả về `{"ok":true,"service":"survev-botbattle-server",...}` là thành công!
+
+---
+
+## Chạy bằng Docker (1 Lệnh — VPS / Cloud)
+
+```bash
+PUBLIC_HOST=<IP_HOAC_DOMAIN_CUA_BAN> MAX_GAMES=16 docker compose up -d --build
 ```
 
-To interact with the database through an interface:
-```sh
-pnpm run db:studio 
+Mở cổng tường lửa nếu host cho người ngoài kết nối (xem chi tiết tại [DEPLOY_CLOUD.md](./DEPLOY_CLOUD.md)):
+```bash
+sudo ufw allow 3000/tcp && sudo ufw allow 8000/tcp && sudo ufw allow 8001/tcp && sudo ufw allow 9000:9015/tcp
 ```
 
-To wipe the database and start over:
-```sh
-# Set database permissions.
-sudo -u postgres psql -c "ALTER USER survev WITH PASSWORD 'survev';"
+---
 
-# Wipe database.
-pnpm run db:wipe
+## Cài đặt & Chạy Chế Độ Phát Triển (Dev)
+
+```bash
+pnpm install
+pnpm run dev:server
 ```
 
-**NOTE:** Do not run this in production!
+File cấu hình `survev-config.hjson` tự động được tạo ở thư mục gốc ngay lần chạy đầu tiên (không cần cài PostgreSQL hay chạy `setup.ts`).
 
-### Caching
-Caching is disabled by default. Set `cachingEnabled` to `true` in `config.ts` to use it.
+---
 
-Install [Redis](https://redis.io):
-```sh
-sudo apt install redis-server
-```
+## Kiến trúc Cổng Mạng
 
-Ensure Redis starts on boot and is running:
-```sh
-systemctl enable --now redis-server
-```
-
-## Production
-See [HOSTING.md](./HOSTING.md)
+| Cổng | Dịch vụ |
+| --- | --- |
+| `8000` | API Server & BotBattle Realtime Lobby WebSocket (`/api/botbattle/ws`) |
+| `8001` | GameServer điều phối phòng đấu |
+| `9000–9015` | Các tiến trình phòng đấu Survev thực chiến |
+| `3000` | Web Spectate Client (xem trực tiếp góc nhìn cận cảnh) |

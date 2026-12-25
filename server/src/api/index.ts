@@ -6,6 +6,8 @@ import { getCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import pkgJson from "../../../package.json" with { type: "json" };
 import { type FindGameResponse, type SiteInfoRes, zFindGameBody } from "../../../shared/types/api.ts";
 import { Config, serverConfigPath } from "../config.ts";
@@ -107,7 +109,16 @@ app.get("/api/site_info", (c) => {
 app.get("/api/live_games", async (c) => {
     const region = c.req.query("region") || undefined;
     const data = await server.getLiveGames(region);
-    return c.json(data, 200);
+    // Anti-maphack: hide global livingPlayers during active Commander matches
+    const sanitized = {
+        ...data,
+        games: (data.games || []).map((g: any) =>
+            g && g.battleMode === "commander" && !g.over
+                ? { ...g, livingPlayers: [] }
+                : g,
+        ),
+    };
+    return c.json(sanitized, 200);
 });
 
 app.post("/api/spectate_player", async (c) => {
@@ -338,6 +349,79 @@ app.post("/api/report_error", rateLimitMiddleware(5, 60 * 1000), async (c) => {
         logErrorToWebhook("client", content);
     }
     return c.json({ success: true }, 200);
+});
+
+const CLIENT_DIST_CANDIDATES = [
+    path.resolve(process.cwd(), "client/dist"),
+    path.resolve(import.meta.dirname, "../../../client/dist"),
+    path.resolve(import.meta.dirname, "../../client/dist"),
+];
+const STATIC_MIME_TYPES: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".wav": "audio/wav",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".wasm": "application/wasm",
+    ".ico": "image/x-icon",
+};
+
+function resolveClientDistDir(): string | null {
+    for (const dir of CLIENT_DIST_CANDIDATES) {
+        if (fs.existsSync(path.join(dir, "index.html"))) return dir;
+    }
+    return null;
+}
+
+app.get("*", (c) => {
+    const reqPath = c.req.path;
+    if (
+        reqPath.startsWith("/api/")
+        || reqPath.startsWith("/private/")
+        || reqPath.startsWith("/team_v2")
+    ) {
+        return c.text("Not Found", 404);
+    }
+    const distDir = resolveClientDistDir();
+    if (!distDir) {
+        return c.text("Web spectate client not built (run: pnpm --dir client build)", 404);
+    }
+    const rel = reqPath === "/" ? "index.html" : decodeURIComponent(reqPath).replace(/^\/+/, "");
+    const resolved = path.resolve(distDir, rel);
+    if (!resolved.startsWith(distDir + path.sep) && resolved !== distDir) {
+        return c.text("Forbidden", 403);
+    }
+    let filePath = resolved;
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        const indexPath = path.join(filePath, "index.html");
+        if (fs.existsSync(indexPath)) {
+            filePath = indexPath;
+        } else if (!path.extname(rel)) {
+            filePath = path.join(distDir, "index.html");
+        } else {
+            return c.text("Not Found", 404);
+        }
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const mime = STATIC_MIME_TYPES[ext] || "application/octet-stream";
+    const buf = fs.readFileSync(filePath);
+    return new Response(buf, {
+        status: 200,
+        headers: {
+            "Content-Type": mime,
+            "Cache-Control": ext === ".html" ? "no-cache" : "public, max-age=3600",
+        },
+    });
 });
 
 // reset player count to 0 if region seems to be down

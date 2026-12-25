@@ -203,6 +203,12 @@ export class GameProcess {
         this.gameData.teamMode = config.teamMode;
         this.gameData.mapName = config.mapName;
         this.gameData.botBattleRoomCode = config.botBattle?.roomCode;
+        this.gameData.battleMode = config.botBattle?.battleMode;
+        this.gameData.commanderState = undefined;
+        this.gameData.livingPlayers = [];
+        this.gameData.aliveCount = 0;
+        this.gameData.startedTime = 0;
+        this.gameData.timeRunning = 0;
         this.gameData.over = false;
         this.gameData.winningTeamId = 0;
         this.gameData.factionStats = undefined;
@@ -226,7 +232,7 @@ export class GameProcess {
             autoFill,
             tokens,
         });
-        this.avaliableSlots--;
+        this.avaliableSlots = Math.max(0, this.avaliableSlots - tokens.length);
     }
 
     addSpectateToken(token: string, data: SpectateTokenData) {
@@ -795,15 +801,16 @@ export class GameProcessManager {
     spectatePlayerInGame(
         gameId: string,
         playerId: number,
+        allowedTeamId?: number,
     ): { joinToken: string; game: GameProcess; playerId: number } | { error: string } {
         const proc = this.getById(gameId);
         if (!proc || proc.state !== ProcState.Running || proc.gameData.stopped) {
             return { error: "game_not_found" };
         }
-        const alive = proc.gameData.livingPlayers.filter((p) => !p.disconnected);
-        const target = playerId > 0
-            ? alive.find((p) => p.id === playerId)
-            : alive[0];
+        const alive = proc.gameData.livingPlayers.filter(
+            (p) => !p.disconnected && (!allowedTeamId || p.teamId === allowedTeamId),
+        );
+        const target = (playerId > 0 ? alive.find((p) => p.id === playerId) : undefined) || alive[0];
         if (!target) {
             return { error: "player_not_found" };
         }
@@ -812,6 +819,7 @@ export class GameProcessManager {
             playerId: target.id,
             specAnon: true,
             noSpecCooldown: true,
+            allowedTeamId,
         });
         return { joinToken, game: proc, playerId: target.id };
     }

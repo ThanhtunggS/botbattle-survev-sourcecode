@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 const ROOT = process.cwd();
 const SERVER_DIR = path.join(ROOT, "server");
 const CLIENT_DIST = path.join(ROOT, "client", "dist");
-const CONFIG_PATH = path.join(SERVER_DIR, "survev-config.hjson");
+const CONFIG_PATH = path.join(ROOT, "survev-config.hjson");
 
 const PUBLIC_HOST = process.env.PUBLIC_HOST || "127.0.0.1";
 const USE_TLS = process.env.USE_TLS === "true";
@@ -81,7 +81,7 @@ function ensureConfig() {
         },
     };
 
-    fs.mkdirSync(SERVER_DIR, { recursive: true });
+    fs.mkdirSync(ROOT, { recursive: true });
     fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), "utf8");
     console.log(`[botbattle-entrypoint] Generated ${CONFIG_PATH} (host=${PUBLIC_HOST}, api=${API_PORT}, game=${GAME_PORT})`);
 }

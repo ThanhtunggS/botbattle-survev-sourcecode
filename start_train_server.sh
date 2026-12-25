@@ -5,7 +5,9 @@
 # - Keep using ./start_local_server.sh when you want interactive dev + Vite UI on :3000
 set -euo pipefail
 
-export PATH="/home/tung/.local/node-v22/bin:$PATH"
+if [ -d "$HOME/.local/node-v22/bin" ]; then
+    export PATH="$HOME/.local/node-v22/bin:$PATH"
+fi
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SERVER_DIR="$ROOT_DIR/server"
 

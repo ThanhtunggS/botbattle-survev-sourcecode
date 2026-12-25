@@ -136,14 +136,14 @@ class Region {
         return await this.fetchGet<{ games: any[]; ts: number }>("private/live_games");
     }
 
-    async spectatePlayer(gameId: string, playerId: number) {
+    async spectatePlayer(gameId: string, playerId: number, allowedTeamId?: number) {
         return await this.fetch<{
             joinToken?: string;
             urls?: string[];
             playerId?: number;
             gameId?: string;
             error?: string;
-        }>("private/spectate_player", { gameId, playerId });
+        }>("private/spectate_player", { gameId, playerId, allowedTeamId });
     }
 
     async getPerfStatus() {
@@ -323,10 +323,10 @@ export class ApiServer {
         return { games, ts: now };
     }
 
-    async spectatePlayer(regionId: string, gameId: string, playerId: number) {
+    async spectatePlayer(regionId: string, gameId: string, playerId: number, allowedTeamId?: number) {
         const reg = this.regions.get(regionId) || [...this.regions.values()][0];
         if (!reg) return { error: "invalid_region" };
-        const res = await reg.spectatePlayer(gameId, playerId);
+        const res = await reg.spectatePlayer(gameId, playerId, allowedTeamId);
         if (!res) return { error: "spectate_failed" };
         return res;
     }

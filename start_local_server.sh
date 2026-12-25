@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-set -e
-export PATH="/home/tung/.local/node-v22/bin:$PATH"
+set -euo pipefail
+if [ -d "$HOME/.local/node-v22/bin" ]; then
+  export PATH="$HOME/.local/node-v22/bin:$PATH"
+fi
 cd "$(dirname "$0")"
-exec pnpm run dev
+if [ ! -d "client/dist" ]; then
+  echo "[Survev] Building web spectate client (client/dist)..."
+  pnpm --dir client build || true
+fi
+exec pnpm run dev:server

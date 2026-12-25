@@ -55,6 +55,7 @@ export interface SpectateTokenData {
     playerId: number;
     specAnon: boolean;
     noSpecCooldown: boolean;
+    allowedTeamId?: number;
 }
 
 type JoinToken = {
@@ -603,7 +604,7 @@ export class Game {
             groupHashToJoin: "",
             autoFill,
         };
-        const ttlMs = isBotBattle ? 60000 : 10000;
+        const ttlMs = isBotBattle ? 120000 : 10000;
 
         for (const token of tokens) {
             const groupData = isBotBattle
@@ -632,7 +633,7 @@ export class Game {
     addSpectateToken(token: string, data: SpectateTokenData) {
         this.joinTokens.set(token, {
             type: "spectate",
-            expiresAt: Date.now() + 60000,
+            expiresAt: Date.now() + 180000,
             data,
         });
     }
