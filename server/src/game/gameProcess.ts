@@ -11,6 +11,7 @@ import { HTTPRateLimit, WebSocketRateLimit } from "../utils/rateLimit.ts";
 import type { SaveGameBody } from "../utils/types.ts";
 import { uwsHelpers } from "../utils/uwsHelpers.ts";
 import type { Client } from "./client.ts";
+import { computePlayerVisionRad } from "./commanderEngine.ts";
 import { Game } from "./game.ts";
 import { type ProcessMsg, ProcessMsgType } from "./ipcTypes.ts";
 import { ClientSocket } from "./socket.ts";
@@ -229,14 +230,46 @@ class ServerGame extends Game {
                     layer: p.layer,
                     weapon: p.activeWeapon || "fists",
                     downed: p.downed,
+                    commanderId: p.commanderId || undefined,
                     commanderName: p.commanderName || undefined,
+                    botUnitId: p.botUnitId || undefined,
                     botLabel: p.botLabel || undefined,
+                    scope: p.scope || "1xscope",
+                    zoom: Math.round((p.zoom || 28) * 10) / 10,
+                    visionRad: computePlayerVisionRad(p.zoom, p.scope),
+                    occupiedBuildingId: this.isCommanderMode ? p.occupiedBuildingId : undefined,
+                    inBush: this.isCommanderMode ? p.inBush : undefined,
+                    inSmoke: this.isCommanderMode ? p.inSmoke : undefined,
+                    recentlyFired: this.isCommanderMode ? (this.timeRunning - p.lastShotTime) <= 1.8 : undefined,
+                    dir: this.isCommanderMode
+                        ? { x: Math.round(p.dir.x * 100) / 100, y: Math.round(p.dir.y * 100) / 100 }
+                        : undefined,
+                    order: this.isCommanderMode ? (p.commanderOrder ?? null) : undefined,
                 };
             }),
             mapLayout,
             over: this.over,
             winningTeamId: this.winningTeamId,
             botBattleRoomCode: this.botBattle?.roomCode,
+            battleMode: this.botBattle?.battleMode,
+            commanderState: this.isCommanderMode
+                ? {
+                    phase: this.commanderPhase,
+                    deployTimeLeft: Math.round(this.deployTimeLeft * 10) / 10,
+                    readyCommanders: [...this.commanderReadySet],
+                    deploymentZones: this.deploymentZones,
+                    airdrops: this.airdropBarn.airdrops.map((ad) => ({
+                        id: ad.__id,
+                        pos: { x: Math.round(ad.pos.x * 10) / 10, y: Math.round(ad.pos.y * 10) / 10 },
+                        landed: ad.landed,
+                    })),
+                    smokes: this.smokeBarn.smokes.map((sm) => ({
+                        pos: { x: Math.round(sm.pos.x * 10) / 10, y: Math.round(sm.pos.y * 10) / 10 },
+                        rad: Math.round(sm.rad * 10) / 10,
+                        layer: sm.layer,
+                    })),
+                }
+                : undefined,
             factionStats: this.botBattle
                 ? this.playerBarn.teams.map((t) => {
                     let alive = 0;
@@ -371,6 +404,9 @@ process.on("message", (msg: ProcessMsg) => {
         case ProcessMsgType.AddSpectateToken:
             game.addSpectateToken(msg.token, msg.data);
             break;
+        case ProcessMsgType.CommanderAction:
+            game.applyCommanderAction(msg.payload);
+            break;
     }
 });
 
@@ -389,12 +425,15 @@ setInterval(() => {
     }
 }, 5000);
 
-// Fast live-spectate snapshot update (2 Hz) for interactive match map
+// Fast live-spectate snapshot update (4 Hz for Commander RTS, 2 Hz otherwise)
+let _snapshotTick = 0;
 setInterval(() => {
-    if (game && !game.stopped) {
+    if (!game || game.stopped) return;
+    _snapshotTick++;
+    if (game.isCommanderMode || _snapshotTick % 2 === 0) {
         game.updateData();
     }
-}, 500);
+}, 250);
 
 let setGameInterval: (cb: () => void, time: number) => void = setInterval;
 if (platform() === "win32") {

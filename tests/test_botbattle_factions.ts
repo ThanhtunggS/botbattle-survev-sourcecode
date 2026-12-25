@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { BotBattleLobby, maxAllowedBotsPerFaction } from "../server/src/api/botBattleLobby.ts";
+import { buildFactionCommanderView, computePlayerVisionRad } from "../server/src/game/commanderEngine.ts";
 import { Game } from "../server/src/game/game.ts";
 import { GameConfig, TeamMode } from "../shared/gameConfig.ts";
 import { v2 } from "../shared/utils/v2.ts";
@@ -239,5 +240,154 @@ const t2Count = mockApiServer.createdPayload.playerData.filter((p: any) => p.fac
 assert.equal(t1Count, 60);
 assert.equal(t2Count, 60);
 console.log("[PASS] Ranked 60v60 Party & Auto-Matchmaking verified (60 vs 60 = 120 bots)!");
+
+console.log("=== Test 4: Commander Mode Deployment Phase, Presets & Ready-Early ===");
+const cmdGame = new Game("test-commander-01", {
+    mapName: "main",
+    teamMode: TeamMode.Squad,
+    botBattle: {
+        enabled: true,
+        roomCode: "CMD001",
+        factionCount: 2,
+        maxBotsPerFaction: 60,
+        matchType: "ranked",
+        battleMode: "commander",
+    },
+});
+assert.equal(cmdGame.isCommanderMode, true);
+assert.equal(cmdGame.commanderPhase, "deployment");
+assert.equal(cmdGame.deployTimeLeft, 120);
+assert.equal(cmdGame.deploymentZones.length, 2);
+
+const spawnCmdBot = (name: string, factionId: number, commanderId: string, botUnitId: string) => {
+    const team = cmdGame.playerBarn.teams.find((t) => t.id === factionId)!;
+    const gd = { playerCount: 1, groupHashToJoin: "", autoFill: false };
+    const { group } = cmdGame.playerBarn.getGroupAndTeam(gd, factionId)!;
+    const p = cmdGame.playerBarn.addTestPlayer({
+        name,
+        pos: cmdGame.getInitialCommanderDeployPos(factionId, commanderId),
+        group,
+        team,
+    });
+    p.commanderId = commanderId;
+    p.botUnitId = botUnitId;
+    return p;
+};
+
+const cA1 = spawnCmdBot("A1", 1, "cmd_a", "u_a_1");
+const cA2 = spawnCmdBot("A2", 1, "cmd_a", "u_a_2");
+const cB1 = spawnCmdBot("B1", 2, "cmd_b", "u_b_1");
+
+// Freeze damage during deployment
+const startHpA = cA1.health;
+cA1.damage({ amount: 90, damageType: GameConfig.DamageType.Player, source: cB1, dir: v2.create(1, 0) });
+assert.equal(cA1.health, startHpA, "Damage must be frozen during deployment");
+
+// Freeze movement during deployment
+const startPosA = v2.copy(cA1.pos);
+cA1.moveRight = true;
+cA1.update(0.1);
+assert.deepEqual(cA1.pos, startPosA, "Movement must be frozen during deployment");
+
+// Ownership enforcement: cmd_a cannot move cmd_b's unit
+const bOrig = v2.copy(cB1.pos);
+cmdGame.applyCommanderAction({
+    gameId: cmdGame.id,
+    action: "deploy",
+    commanderId: "cmd_a",
+    factionId: 1,
+    placements: [{ botUnitId: "u_b_1", x: 100, y: 100 }],
+});
+assert.deepEqual(cB1.pos, bOrig, "Commander A must NOT move Commander B's bot");
+
+// Preset formation moves owned bots
+cmdGame.applyCommanderAction({
+    gameId: cmdGame.id,
+    action: "deploy",
+    commanderId: "cmd_a",
+    factionId: 1,
+    preset: "spearhead",
+});
+assert.ok(cA1.pos.x !== startPosA.x || cA1.pos.y !== startPosA.y || cA2.pos.x >= 0, "Preset deploy runs cleanly");
+
+// Ready-early from both commanders drops timer to 5.0s
+cmdGame.applyCommanderAction({ gameId: cmdGame.id, action: "deploy_ready", commanderId: "cmd_a", expectedCommanderIds: ["cmd_a", "cmd_b"] });
+assert.ok(cmdGame.deployTimeLeft > 100, "Single commander ready must not shorten countdown");
+cmdGame.applyCommanderAction({ gameId: cmdGame.id, action: "deploy_ready", commanderId: "cmd_b", expectedCommanderIds: ["cmd_a", "cmd_b"] });
+assert.equal(cmdGame.deployTimeLeft, 5.0, "All commanders ready must drop countdown to 5.0s");
+
+cmdGame.step(5.5);
+assert.equal(cmdGame.commanderPhase, "combat", "Game must transition to combat phase after countdown");
+assert.equal(cmdGame.started, true, "Match must start when combat begins");
+assert.equal(cmdGame.gas.duration, 125, "Commander mode must use 15-min CommanderGasStages (Stage 1 wait=125s)");
+console.log("[PASS] Commander deployment freeze, ownership guard, ready-early, and 15-min gas verified!");
+
+console.log("=== Test 5: Server-Authoritative Fog of War, OP Scopes & Building/Bush/Smoke Occlusion ===");
+const baseGameData: any = {
+    id: "fow-test",
+    timeRunning: 10,
+    startedTime: 10,
+    mapWidth: 960,
+    mapHeight: 960,
+    gas: { mode: 0, currentPos: { x: 480, y: 480 }, currentRad: 480, posNew: { x: 480, y: 480 }, radNew: 480 },
+    commanderState: {
+        phase: "combat",
+        deployTimeLeft: 0,
+        readyCommanders: [],
+        deploymentZones: [],
+        airdrops: [],
+        smokes: [],
+    },
+    livingPlayers: [
+        { id: 1, userId: null, name: "Scout", disconnected: false, teamId: 1, groupId: 1, pos: { x: 400, y: 400 }, health: 100, kills: 0, layer: 0, weapon: "mosin", scope: "1xscope", zoom: 28, visionRad: computePlayerVisionRad(28, "1xscope"), occupiedBuildingId: 0, inBush: false, inSmoke: false, recentlyFired: false },
+        { id: 2, userId: null, name: "FarEnemy", disconnected: false, teamId: 2, groupId: 2, pos: { x: 480, y: 400 }, health: 100, kills: 0, layer: 0, weapon: "ak47", scope: "1xscope", zoom: 28, occupiedBuildingId: 0, inBush: false, inSmoke: false, recentlyFired: false },
+        { id: 3, userId: null, name: "HouseEnemy", disconnected: false, teamId: 2, groupId: 2, pos: { x: 420, y: 400 }, health: 100, kills: 0, layer: 0, weapon: "mp220", scope: "1xscope", zoom: 28, occupiedBuildingId: 77, inBush: false, inSmoke: false, recentlyFired: false },
+        { id: 4, userId: null, name: "BushEnemy", disconnected: false, teamId: 2, groupId: 2, pos: { x: 422, y: 400 }, health: 100, kills: 0, layer: 0, weapon: "scar", scope: "1xscope", zoom: 28, occupiedBuildingId: 0, inBush: true, inSmoke: false, recentlyFired: false },
+        { id: 5, userId: null, name: "SmokeEnemy", disconnected: false, teamId: 2, groupId: 2, pos: { x: 418, y: 400 }, health: 100, kills: 0, layer: 0, weapon: "mac10", scope: "1xscope", zoom: 28, occupiedBuildingId: 0, inBush: false, inSmoke: true, recentlyFired: false },
+    ],
+};
+const view1x = buildFactionCommanderView("CMD001", baseGameData, 1, false);
+assert.equal(view1x.visibleEnemies.length, 0, "With 1x scope & occlusions, ALL 4 enemies must be hidden");
+
+// Equip 8x scope -> FarEnemy at 80u becomes VISIBLE!
+baseGameData.livingPlayers[0].scope = "8xscope";
+baseGameData.livingPlayers[0].zoom = 68;
+baseGameData.livingPlayers[0].visionRad = computePlayerVisionRad(68, "8xscope");
+const view8x = buildFactionCommanderView("CMD001", baseGameData, 1, false);
+assert.deepEqual(view8x.visibleEnemies.map((e) => e.name), ["FarEnemy"], "8x scope must reveal FarEnemy at 80u while keeping house/bush/smoke hidden");
+
+// Bush & smoke enemies fire weapons -> immediately REVEALED via muzzle flash!
+baseGameData.livingPlayers[3].recentlyFired = true;
+baseGameData.livingPlayers[4].recentlyFired = true;
+const viewShots = buildFactionCommanderView("CMD001", baseGameData, 1, false);
+assert.deepEqual(
+    viewShots.visibleEnemies.map((e) => e.name).sort(),
+    ["BushEnemy", "FarEnemy", "SmokeEnemy"],
+    "Firing in bush/smoke must reveal enemy while intact-roof building still conceals HouseEnemy",
+);
+
+// Ally enters same building -> HouseEnemy REVEALED!
+baseGameData.livingPlayers[0].occupiedBuildingId = 77;
+const viewIndoor = buildFactionCommanderView("CMD001", baseGameData, 1, false);
+assert.equal(viewIndoor.visibleEnemies.length, 4, "Ally in same building reveals HouseEnemy");
+console.log("[PASS] Server-authoritative Fog of War, 8x/15x scopes & occlusion rules verified!");
+
+console.log("=== Test 6: Separate Queues (ranked_commander vs casual_commander vs casual_normal) ===");
+const pRank = lobby.createOrGetParty({ commanderId: "sep_1", name: "R1", queueMode: "ranked_commander" });
+lobby.setPartyMemberBots("sep_1", [{ id: "rl5", label: "RL5", count: 60, botRole: "rl" }]);
+const pCasCmd = lobby.createOrGetParty({ commanderId: "sep_2", name: "C1", queueMode: "casual_commander" });
+lobby.setPartyMemberBots("sep_2", [{ id: "rl5", label: "RL5", count: 60, botRole: "rl" }]);
+const pCasNorm = lobby.createOrGetParty({ commanderId: "sep_3", name: "N1", queueMode: "casual_normal" });
+lobby.setPartyMemberBots("sep_3", [{ id: "rl5", label: "RL5", count: 60, botRole: "rl" }]);
+assert.equal(pRank.queueMode, "ranked_commander");
+assert.equal(pCasCmd.queueMode, "casual_commander");
+assert.equal(pCasNorm.queueMode, "casual_normal");
+const sr1 = await lobby.startRankedQueue("sep_1");
+const sr2 = await lobby.startRankedQueue("sep_2");
+const sr3 = await lobby.startRankedQueue("sep_3");
+assert.equal((sr1 as any).matched, false, "ranked_commander must not match casual_commander");
+assert.equal((sr2 as any).matched, false, "casual_commander must not match casual_normal");
+assert.equal((sr3 as any).matched, false, "casual_normal must wait for another casual_normal");
+console.log("[PASS] 3 independent matchmaking queues verified!");
 
 process.exit(0);

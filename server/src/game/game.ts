@@ -4,11 +4,19 @@ import type { Loadout } from "../../../shared/utils/loadout.ts";
 import { math } from "../../../shared/utils/math.ts";
 import { Config } from "../config.ts";
 import { ServerLogger } from "../utils/logger.ts";
-import { type BotBattleGameConfig, type FindGamePrivateBody, type ServerGameConfig } from "../utils/types.ts";
+import { type BotBattleGameConfig, type CommanderActionPrivateBody, type FindGamePrivateBody, type ServerGameConfig } from "../utils/types.ts";
 import { ClientBarn } from "./client.ts";
 import { ServerBotManager } from "./bots/botManager.ts";
+import {
+    applyCommanderActionToGame,
+    COMMANDER_DEPLOY_DURATION_SEC,
+    computeDeploymentZones,
+    computePresetFormationPositions,
+    findSafeDeployPos,
+} from "./commanderEngine.ts";
 import { GameModeManager } from "./gameModeManager.ts";
 import { Grid } from "./grid.ts";
+import type { DeploymentZoneData } from "./ipcTypes.ts";
 import { GameMap } from "./map.ts";
 import { AirdropBarn } from "./objects/airdrop.ts";
 import { BulletBarn } from "./objects/bullet.ts";
@@ -32,7 +40,9 @@ export interface JoinTokenData {
     quests?: string[];
     botRole?: "rl" | "norl";
     factionId?: number;
+    commanderId?: string;
     commanderName?: string;
+    botUnitId?: string;
     botLabel?: string;
     groupData: {
         autoFill: boolean;
@@ -73,6 +83,15 @@ export class Game {
     closeRoomWatchName = String((Config.performance as any)?.closeRoomWatchName ?? "").trim();
     hadRlBot = false;
     noRlTicker = 0;
+
+    // Commander Mode (2-minute deployment phase + server-authoritative Fog of War + RTS orders)
+    isCommanderMode = false;
+    commanderPhase: "deployment" | "combat" | "finished" = "combat";
+    deployTimeLeft = 0;
+    commanderReadySet = new Set<string>();
+    deploymentZones: DeploymentZoneData[] = [];
+    private _commanderDeployCursor = new Map<string, number>();
+    private _commanderAirdropsDropped = 0;
 
     id: string;
     teamMode: TeamMode;
@@ -172,6 +191,13 @@ export class Game {
 
         this.map.init();
 
+        if (this.botBattle?.battleMode === "commander") {
+            this.isCommanderMode = true;
+            this.commanderPhase = "deployment";
+            this.deployTimeLeft = COMMANDER_DEPLOY_DURATION_SEC;
+            this.deploymentZones = computeDeploymentZones(this.map, this.botBattle.factionCount);
+        }
+
         this.logger.info(`Created in ${Date.now() - start} ms`);
 
         this.updateData();
@@ -192,6 +218,9 @@ export class Game {
         this.now = now;
 
         if (this.over) {
+            if (this.isCommanderMode) {
+                this.commanderPhase = "finished";
+            }
             this.stopTicker -= dt;
             if (this.stopTicker <= 0) {
                 this.stop();
@@ -199,7 +228,27 @@ export class Game {
             }
         }
 
-        if (!this.started && !this.preventStart) {
+        if (this.isCommanderMode && this.commanderPhase === "deployment" && !this.over) {
+            const connected = this.playerBarn.players.reduce((a, b) => a + (b.disconnected ? 0 : 1), 0);
+            if (connected === 0) {
+                this.noPlayersTicker += dt;
+                if (this.noPlayersTicker > 45) {
+                    this.over = true;
+                    this.commanderPhase = "finished";
+                    this.stop();
+                    return;
+                }
+            } else {
+                this.noPlayersTicker = 0;
+                this.deployTimeLeft = Math.max(0, this.deployTimeLeft - dt);
+                if (this.deployTimeLeft <= 0) {
+                    this.commanderPhase = "combat";
+                    this.updateData();
+                }
+            }
+        }
+
+        if (!this.started && !this.preventStart && !(this.isCommanderMode && this.commanderPhase === "deployment")) {
             this.started = this.modeManager.isGameStarted();
             if (this.started) {
                 this.gas.advanceGasStage();
@@ -222,7 +271,21 @@ export class Game {
             }
         }
 
-        if (this.started) this.startedTime += dt;
+        if (this.started) {
+            this.startedTime += dt;
+            // Mid-match tactical Airdrop hotspots in Commander Mode
+            if (this.isCommanderMode && this.commanderPhase === "combat" && !this.over) {
+                const nextDropAt = this._commanderAirdropsDropped === 0 ? 210 : (this._commanderAirdropsDropped === 1 ? 420 : Infinity);
+                if (this.startedTime >= nextDropAt) {
+                    this._commanderAirdropsDropped++;
+                    const dropCenter = v2.add(
+                        this.gas.posNew,
+                        v2.create((Math.random() - 0.5) * 80, (Math.random() - 0.5) * 80),
+                    );
+                    this.airdropBarn.addAirdrop(dropCenter, "airdrop_crate_01");
+                }
+            }
+        }
 
         //
         // Update modules
@@ -557,7 +620,9 @@ export class Game {
                     quests: token.quests,
                     botRole: token.botRole,
                     factionId: token.factionId,
+                    commanderId: token.commanderId,
                     commanderName: token.commanderName,
+                    botUnitId: token.botUnitId,
                     botLabel: token.botLabel,
                 },
             });
@@ -570,6 +635,21 @@ export class Game {
             expiresAt: Date.now() + 60000,
             data,
         });
+    }
+
+    getInitialCommanderDeployPos(factionId: number, commanderId: string) {
+        const zone = this.deploymentZones.find((z) => z.factionId === factionId) || this.deploymentZones[0];
+        if (!zone) return this.map.getSpawnPos();
+        const key = `${factionId}_${commanderId}`;
+        const idx = this._commanderDeployCursor.get(key) ?? 0;
+        this._commanderDeployCursor.set(key, idx + 1);
+        const slots = computePresetFormationPositions(zone, 60, "arc");
+        const target = slots[idx % slots.length] || this.map.center;
+        return findSafeDeployPos(this, target, zone);
+    }
+
+    applyCommanderAction(msg: CommanderActionPrivateBody) {
+        applyCommanderActionToGame(this, msg);
     }
 
     stop() {

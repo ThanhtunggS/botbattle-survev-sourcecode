@@ -148,6 +148,9 @@ export class GameModeManager {
     }
 
     isGameStarted(): boolean {
+        if (this.game.isCommanderMode && this.game.commanderPhase === "combat") {
+            return this.aliveCount() > 1;
+        }
         return this.cantDespawnAliveCount() > 1;
     }
 

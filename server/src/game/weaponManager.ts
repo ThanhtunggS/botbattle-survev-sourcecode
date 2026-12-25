@@ -947,6 +947,7 @@ export class WeaponManager {
             };
 
             this.player.game.bulletBarn.fireBullet(params);
+            this.player.lastShotTime = this.player.game.timeRunning;
 
             // Shoot a projectile if defined
             let projectile: Projectile | undefined;

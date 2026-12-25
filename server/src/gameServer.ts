@@ -20,6 +20,7 @@ import {
     type SaveGameBody,
     type SpectateGamePrivateBody,
     type SpectateGamePrivateRes,
+    zCommanderActionPrivateBody,
     zCreateBotBattleGameBody,
     zFindGamePrivateBody,
     zSpectateGamePrivateBody,
@@ -421,6 +422,32 @@ app.post("/private/create_botbattle_game", async (res, req) => {
 const zSpectatePlayerPrivateBody = z.object({
     gameId: z.string(),
     playerId: z.number().optional().default(0),
+});
+
+app.post("/private/commander_action", async (res, req) => {
+    res.onAborted(() => {
+        res.aborted = true;
+    });
+    if (req.getHeader("survev-api-key") !== Config.secrets.SURVEV_API_KEY) {
+        uwsHelpers.forbidden(res);
+        return;
+    }
+    try {
+        const body = await uwsHelpers.getJsonBody(res, zCommanderActionPrivateBody);
+        const result = server.manager.sendCommanderAction(body);
+        uwsHelpers.returnJson(res, result);
+    } catch (error) {
+        if ((error as Error)?.message !== "Request aborted") {
+            server.logger.warn("/private/commander_action error: ", error);
+        }
+        if (!res.aborted) {
+            res.cork(() => {
+                if (!res.aborted) {
+                    res.writeStatus("500 Internal Server Error").end("500 Internal Server Error");
+                }
+            });
+        }
+    }
 });
 
 app.post("/private/spectate_player", async (res, req) => {

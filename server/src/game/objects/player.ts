@@ -155,7 +155,13 @@ export class PlayerBarn {
 
         let pos: Vec2;
         let layer: number;
-        if (this.game.map.perkMode && this.game.map.perkModeTwinsBunker) {
+        if (this.game.isCommanderMode && this.game.commanderPhase === "deployment" && team) {
+            pos = this.game.getInitialCommanderDeployPos(team.id, joinData.commanderId ?? "");
+            if (group && !group.spawnPosition) {
+                group.spawnPosition = v2.copy(pos);
+            }
+            layer = 0;
+        } else if (this.game.map.perkMode && this.game.map.perkModeTwinsBunker) {
             // intermediate spawn point while the player chooses a role before theyre moved to their real spawn point
             const spawnBuilding = this.game.map.perkModeTwinsBunker;
             pos = spawnBuilding.pos;
@@ -197,7 +203,9 @@ export class PlayerBarn {
             joinData.quests,
         );
         player.botRole = joinData.botRole ?? (joinMsg.bot ? "norl" : "human");
+        player.commanderId = joinData.commanderId ?? "";
         player.commanderName = joinData.commanderName ?? "";
+        player.botUnitId = joinData.botUnitId ?? "";
         player.botLabel = joinData.botLabel ?? "";
         if (player.botRole === "rl") {
             this.game.hadRlBot = true;
@@ -1402,8 +1410,21 @@ export class Player extends BaseGameObject {
      */
     matchDataId: number;
     botRole: "rl" | "norl" | "human" = "human";
+    commanderId = "";
     commanderName = "";
+    botUnitId = "";
     botLabel = "";
+    occupiedBuildingId = 0;
+    inBush = false;
+    inSmoke = false;
+    lastShotTime = -999;
+    commanderOrder: {
+        orderId: number;
+        stance: "attack_move" | "force_march" | "hold";
+        x: number;
+        y: number;
+        radius: number;
+    } | null = null;
 
     constructor(
         game: Game,
@@ -1507,6 +1528,34 @@ export class Player extends BaseGameObject {
         }
 
         this.timeAlive += dt;
+
+        // Commander Mode deployment phase: bots stand cleanly at their deployed spots
+        if (this.game.isCommanderMode && this.game.commanderPhase === "deployment") {
+            this.moveLeft = false;
+            this.moveRight = false;
+            this.moveUp = false;
+            this.moveDown = false;
+            this.touchMoveActive = false;
+            this.shootStart = false;
+            this.shootHold = false;
+            this.vel.x = 0;
+            this.vel.y = 0;
+            v2.set(this.posOld, this.pos);
+            if (!v2.eq(this.dir, this.dirNew)) {
+                this.dir = this.dirNew;
+                this.setPartDirty();
+            }
+            return;
+        }
+
+        // Auto-clear arrived attack_move / force_march commander orders on server for map sync
+        if (
+            this.commanderOrder
+            && (this.commanderOrder.stance === "attack_move" || this.commanderOrder.stance === "force_march")
+            && v2.distance(this.pos, v2.create(this.commanderOrder.x, this.commanderOrder.y)) <= this.commanderOrder.radius
+        ) {
+            this.commanderOrder = null;
+        }
 
         if (this.game.map.factionMode && this.timeUntilHidden > 0) {
             this.timeUntilHidden -= dt;
@@ -2177,6 +2226,9 @@ export class Player extends BaseGameObject {
         let insideSmoke = false;
         // building player is currently inside of
         let occupiedBuilding: Building | undefined;
+        this.occupiedBuildingId = 0;
+        this.inBush = false;
+        this.inSmoke = false;
 
         for (let i = 0; i < objs.length; i++) {
             const obj = objs[i];
@@ -2248,6 +2300,12 @@ export class Player extends BaseGameObject {
                 }
             } else if (obj.__type === ObjectType.Obstacle) {
                 if (!util.sameLayer(this.layer, obj.layer)) continue;
+                if (!obj.dead && (obj.type.startsWith("bush_") || (obj.type.includes("bush") && !obj.collidable))) {
+                    const bushRad = Math.max(2.0, (obj.scale || 1) * 1.65);
+                    if (v2.distance(this.pos, obj.pos) <= bushRad) {
+                        this.inBush = true;
+                    }
+                }
                 if (!obj.door || !obj.isDoor) continue;
                 if (obj.door.locked) continue;
                 if (!obj.door.autoOpen) continue;
@@ -2273,8 +2331,13 @@ export class Player extends BaseGameObject {
                     this.visionObscured = true;
                     this.visionRecoveryTicker = 0;
                     insideSmoke = true;
+                    this.inSmoke = true;
                 }
             }
+        }
+
+        if (occupiedBuilding) {
+            this.occupiedBuildingId = occupiedBuilding.__id;
         }
 
         // only dirty if healEffect changed from last tick to current tick (leaving or entering a heal region)
@@ -2449,6 +2512,7 @@ export class Player extends BaseGameObject {
 
     damage(params: DamageParams) {
         if (this.debug.godMode) return;
+        if (this.game.isCommanderMode && this.game.commanderPhase === "deployment") return;
         if (this._health < 0) this._health = 0;
         if (this.dead) return;
         if (this.downed && this.downedDamageTicker > 0) return;

@@ -116,6 +116,25 @@ const GasStages: StageData[] = [
     },
 ];
 
+// Dedicated ~13-minute combat gas schedule for Commander Mode (+ up to 2 min deployment = ~15 min/match)
+const CommanderGasStages: StageData[] = [
+    { mode: GasMode.Inactive, duration: 0, rad: 0.76, damage: 0 },
+    { mode: GasMode.Waiting, duration: 125, rad: 0.48, damage: 1.2 },
+    { mode: GasMode.Moving, duration: 45, rad: 0.48, damage: 1.2 },
+    { mode: GasMode.Waiting, duration: 100, rad: 0.35, damage: 2.0 },
+    { mode: GasMode.Moving, duration: 40, rad: 0.35, damage: 2.0 },
+    { mode: GasMode.Waiting, duration: 85, rad: 0.24, damage: 3.5 },
+    { mode: GasMode.Moving, duration: 35, rad: 0.24, damage: 3.5 },
+    { mode: GasMode.Waiting, duration: 70, rad: 0.15, damage: 6.5 },
+    { mode: GasMode.Moving, duration: 30, rad: 0.15, damage: 6.5 },
+    { mode: GasMode.Waiting, duration: 55, rad: 0.085, damage: 10 },
+    { mode: GasMode.Moving, duration: 25, rad: 0.085, damage: 10 },
+    { mode: GasMode.Waiting, duration: 45, rad: 0.04, damage: 15 },
+    { mode: GasMode.Moving, duration: 20, rad: 0.04, damage: 15 },
+    { mode: GasMode.Waiting, duration: 30, rad: 0, damage: 22 },
+    { mode: GasMode.Moving, duration: 25, rad: 0, damage: 22 },
+];
+
 export class Gas {
     /**
      * Current gas mode
@@ -318,7 +337,8 @@ export class Gas {
     }
 
     private _getStageData() {
-        return GasStages[this.stage];
+        const stages = this.game.isCommanderMode ? CommanderGasStages : GasStages;
+        return stages[this.stage];
     }
 
     isInGas(pos: Vec2) {

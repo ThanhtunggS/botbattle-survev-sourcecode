@@ -1,6 +1,6 @@
 import type { MapDefKey } from "../../../shared/defs/mapDefs.ts";
 import type { TeamMode } from "../../../shared/gameConfig.ts";
-import type { FindGamePrivateBody, ServerGameConfig } from "../utils/types.ts";
+import type { CommanderActionPrivateBody, FindGamePrivateBody, ServerGameConfig } from "../utils/types.ts";
 import type { SpectateTokenData } from "./game.ts";
 
 export interface LiveGasData {
@@ -24,8 +24,44 @@ export interface LivePlayerData {
     layer: number;
     weapon: string;
     downed?: boolean;
+    commanderId?: string;
     commanderName?: string;
+    botUnitId?: string;
     botLabel?: string;
+    scope?: string;
+    zoom?: number;
+    visionRad?: number;
+    occupiedBuildingId?: number;
+    inBush?: boolean;
+    inSmoke?: boolean;
+    recentlyFired?: boolean;
+    dir?: { x: number; y: number };
+    order?: {
+        orderId: number;
+        stance: "attack_move" | "force_march" | "hold";
+        x: number;
+        y: number;
+        radius: number;
+    } | null;
+}
+
+export interface DeploymentZoneData {
+    factionId: number;
+    shape: "aabb" | "circle";
+    min?: { x: number; y: number };
+    max?: { x: number; y: number };
+    center?: { x: number; y: number };
+    rad?: number;
+    forwardDir: { x: number; y: number };
+}
+
+export interface CommanderGameState {
+    phase: "deployment" | "combat" | "finished";
+    deployTimeLeft: number;
+    readyCommanders: string[];
+    deploymentZones: DeploymentZoneData[];
+    airdrops: Array<{ id: number; pos: { x: number; y: number }; landed: boolean }>;
+    smokes: Array<{ pos: { x: number; y: number }; rad: number; layer: number }>;
 }
 
 export interface LiveFactionStats {
@@ -87,6 +123,8 @@ export interface GameData {
     over?: boolean;
     winningTeamId?: number;
     botBattleRoomCode?: string;
+    battleMode?: "commander" | "normal" | "custom";
+    commanderState?: CommanderGameState;
     factionStats?: LiveFactionStats[];
 }
 
@@ -97,6 +135,7 @@ export enum ProcessMsgType {
     AddJoinToken,
     AddSpectateToken,
     UpdatePerf,
+    CommanderAction,
 }
 
 export interface CreateGameMsg {
@@ -133,10 +172,16 @@ export interface AddSpectateTokenMsg {
     data: SpectateTokenData;
 }
 
+export interface CommanderActionMsg {
+    type: ProcessMsgType.CommanderAction;
+    payload: CommanderActionPrivateBody;
+}
+
 export type ProcessMsg =
     | CreateGameMsg
     | KeepAliveMsg
     | UpdateDataMsg
     | AddJoinTokenMsg
     | AddSpectateTokenMsg
-    | UpdatePerfMsg;
+    | UpdatePerfMsg
+    | CommanderActionMsg;

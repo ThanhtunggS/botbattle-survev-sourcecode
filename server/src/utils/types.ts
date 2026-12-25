@@ -34,12 +34,15 @@ export interface BotBattleFactionMeta {
     color: string;
 }
 
+export type BotBattleMode = "commander" | "normal" | "custom";
+
 export interface BotBattleGameConfig {
     readonly enabled: true;
     readonly roomCode: string;
     readonly factionCount: number;
     readonly maxBotsPerFaction: number;
-    readonly matchType?: "ranked" | "custom";
+    readonly matchType?: "ranked" | "casual" | "custom";
+    readonly battleMode?: BotBattleMode;
     readonly factions?: BotBattleFactionMeta[];
 }
 
@@ -64,7 +67,9 @@ export const zFindGamePrivateBody = z.object({
             quests: z.array(z.string()).optional(),
             botRole: z.enum(["rl", "norl"]).optional(),
             factionId: z.number().int().min(1).max(5).optional(),
+            commanderId: z.string().max(64).optional(),
             commanderName: z.string().max(32).optional(),
+            botUnitId: z.string().max(80).optional(),
             botLabel: z.string().max(32).optional(),
         }),
     ),
@@ -76,7 +81,8 @@ export const zCreateBotBattleGameBody = z.object({
     mapName: z.string().default("main"),
     factionCount: z.number().int().min(2).max(5),
     maxBotsPerFaction: z.number().int().min(1).max(60),
-    matchType: z.enum(["ranked", "custom"]).optional(),
+    matchType: z.enum(["ranked", "casual", "custom"]).optional(),
+    battleMode: z.enum(["commander", "normal", "custom"]).optional(),
     factions: z.array(
         z.object({
             id: z.number().int().min(1).max(5),
@@ -90,12 +96,41 @@ export const zCreateBotBattleGameBody = z.object({
             userId: z.string().nullable().default(null),
             ip: z.string().default("127.0.0.1"),
             factionId: z.number().int().min(1).max(5),
+            commanderId: z.string().max(64).optional(),
             commanderName: z.string().max(32).default(""),
+            botUnitId: z.string().max(80).optional(),
             botLabel: z.string().max(32).default(""),
             botRole: z.enum(["rl", "norl"]).default("rl"),
         }),
     ),
 });
+
+export const zCommanderActionPrivateBody = z.object({
+    gameId: z.string(),
+    action: z.enum(["deploy", "deploy_ready", "order"]),
+    commanderId: z.string().max(64),
+    factionId: z.number().int().min(1).max(5).optional(),
+    expectedCommanderIds: z.array(z.string().max(64)).optional(),
+    ready: z.boolean().optional(),
+    preset: z.enum(["arc", "three_prong", "spearhead", "scatter"]).optional(),
+    placements: z.array(
+        z.object({
+            botUnitId: z.string().max(80),
+            x: z.number(),
+            y: z.number(),
+        }),
+    ).optional(),
+    botUnitIds: z.array(z.string().max(80)).optional(),
+    order: z.object({
+        orderId: z.number(),
+        stance: z.enum(["attack_move", "force_march", "hold", "free"]),
+        x: z.number().optional(),
+        y: z.number().optional(),
+        radius: z.number().optional(),
+    }).optional(),
+});
+
+export type CommanderActionPrivateBody = z.infer<typeof zCommanderActionPrivateBody>;
 
 export type CreateBotBattleGameBody = z.infer<typeof zCreateBotBattleGameBody>;
 

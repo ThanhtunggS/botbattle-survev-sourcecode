@@ -6,6 +6,7 @@ import { util } from "../../../shared/utils/util.ts";
 import { Config } from "../config.ts";
 import { ServerLogger } from "../utils/logger.ts";
 import {
+    type CommanderActionPrivateBody,
     type CreateBotBattleGameBody,
     type FindGamePrivateBody,
     type ServerGameConfig,
@@ -675,6 +676,7 @@ export class GameProcessManager {
                 factionCount: body.factionCount,
                 maxBotsPerFaction: body.maxBotsPerFaction,
                 matchType: body.matchType,
+                battleMode: body.battleMode,
                 factions: body.factions,
             },
         });
@@ -686,7 +688,9 @@ export class GameProcessManager {
             ip: p.ip || "127.0.0.1",
             botRole: p.botRole ?? "rl",
             factionId: p.factionId,
+            commanderId: p.commanderId,
             commanderName: p.commanderName,
+            botUnitId: p.botUnitId,
             botLabel: p.botLabel,
         }));
 
@@ -769,9 +773,23 @@ export class GameProcessManager {
                     over: g.over ?? false,
                     winningTeamId: g.winningTeamId ?? 0,
                     botBattleRoomCode: g.botBattleRoomCode ?? null,
+                    battleMode: g.battleMode ?? null,
+                    commanderState: g.commanderState ?? null,
                     factionStats: g.factionStats ?? null,
                 };
             });
+    }
+
+    sendCommanderAction(body: CommanderActionPrivateBody): { ok: boolean; error?: string } {
+        const proc = this.getById(body.gameId);
+        if (!proc || proc.state !== ProcState.Running || proc.gameData.stopped) {
+            return { ok: false, error: "game_not_found" };
+        }
+        const sent = proc.send({
+            type: ProcessMsgType.CommanderAction,
+            payload: body,
+        });
+        return sent ? { ok: true } : { ok: false, error: "ipc_send_failed" };
     }
 
     spectatePlayerInGame(

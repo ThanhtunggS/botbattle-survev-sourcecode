@@ -128,6 +128,10 @@ class Region {
         return data;
     }
 
+    async commanderAction(body: Record<string, any>) {
+        return await this.fetch<{ ok: boolean; error?: string }>("private/commander_action", body);
+    }
+
     async getLiveGames() {
         return await this.fetchGet<{ games: any[]; ts: number }>("private/live_games");
     }
@@ -401,6 +405,14 @@ export class ApiServer {
             return { error: "invalid_region" };
         }
         return await region.createBotBattleGame({ ...body, region: region.id });
+    }
+
+    async commanderAction(body: Record<string, any>, regionId?: string) {
+        const region = (regionId && this.regions.get(regionId)) || [...this.regions.values()][0];
+        if (!region) {
+            return { ok: false, error: "invalid_region" };
+        }
+        return (await region.commanderAction(body)) || { ok: false, error: "commander_action_failed" };
     }
 }
 
