@@ -35,6 +35,7 @@ export interface BotBattleFactionMeta {
 }
 
 export type BotBattleMode = "commander" | "normal" | "custom";
+export type BotBattleMapSize = "default" | "large";
 
 export interface BotBattleGameConfig {
     readonly enabled: true;
@@ -43,6 +44,7 @@ export interface BotBattleGameConfig {
     readonly maxBotsPerFaction: number;
     readonly matchType?: "ranked" | "casual" | "custom";
     readonly battleMode?: BotBattleMode;
+    readonly mapSize?: BotBattleMapSize;
     readonly factions?: BotBattleFactionMeta[];
 }
 
@@ -83,6 +85,7 @@ export const zCreateBotBattleGameBody = z.object({
     maxBotsPerFaction: z.number().int().min(1).max(60),
     matchType: z.enum(["ranked", "casual", "custom"]).optional(),
     battleMode: z.enum(["commander", "normal", "custom"]).optional(),
+    mapSize: z.enum(["default", "large"]).optional(),
     factions: z.array(
         z.object({
             id: z.number().int().min(1).max(5),

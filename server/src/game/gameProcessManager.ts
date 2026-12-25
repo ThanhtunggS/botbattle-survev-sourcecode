@@ -683,6 +683,7 @@ export class GameProcessManager {
                 maxBotsPerFaction: body.maxBotsPerFaction,
                 matchType: body.matchType,
                 battleMode: body.battleMode,
+                mapSize: body.mapSize,
                 factions: body.factions,
             },
         });

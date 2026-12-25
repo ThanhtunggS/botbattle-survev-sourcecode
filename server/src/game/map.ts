@@ -3,6 +3,7 @@ import { type MapDef, MapDefs } from "../../../shared/defs/mapDefs.ts";
 import type { BuildingDef } from "../../../shared/defs/mapObjects/buildings/buildingDefs.ts";
 import type { ObstacleDef } from "../../../shared/defs/mapObjects/obstacles/obstacleDefs.ts";
 import type { StructureDef } from "../../../shared/defs/mapObjects/structureDefs.ts";
+import { RawMapObjectDefs } from "../../../shared/defs/mapObjectDefs.ts";
 import { MapObjectDefs } from "../../../shared/defs/register.ts";
 import { GameConfig, MapId, TeamMode } from "../../../shared/gameConfig.ts";
 import * as net from "../../../shared/net/net.ts";
@@ -181,6 +182,7 @@ export class GameMap {
 
     width: number;
     height: number;
+    isLargeBotBattle: boolean;
     scale: "large" | "small";
     center: Vec2;
     bounds: AABB;
@@ -285,7 +287,10 @@ export class GameMap {
         const mapConfig = mapDef.mapGen.map;
         this.width = mapConfig.baseWidth * mapConfig.scale[scale] + mapConfig.extension;
         this.height = mapConfig.baseHeight * mapConfig.scale[scale] + mapConfig.extension;
-        if (game.botBattle?.enabled) {
+        this.isLargeBotBattle = Boolean(
+            game.botBattle?.enabled && game.botBattle.mapSize !== "default",
+        );
+        if (this.isLargeBotBattle) {
             // Spacious 960x960 arena (safely under protocol MaxPosition=1024) for up to 120 bots
             this.width = Math.max(this.width, 960);
             this.height = Math.max(this.height, 960);
@@ -929,7 +934,8 @@ export class GameMap {
 
         for (const randomSpawns of mapGen.randomSpawns) {
             const spawns = [...randomSpawns.spawns];
-            for (let i = 0; i < randomSpawns.choose; i++) {
+            const chooseCount = this.isLargeBotBattle ? spawns.length : randomSpawns.choose;
+            for (let i = 0; i < chooseCount && spawns.length > 0; i++) {
                 const idx = util.randomInt(0, spawns.length - 1);
                 const type = spawns.splice(idx, 1)[0];
 
@@ -941,13 +947,18 @@ export class GameMap {
         }
 
         for (const type in mapGen.fixedSpawns[0]) {
-            let count = mapGen.fixedSpawns[0][type];
-            if (typeof count !== "number") {
-                if ("small" in count) {
-                    count = count[this.scale];
+            const rawSpawn = mapGen.fixedSpawns[0][type];
+            let count: number;
+            let wasOdds = false;
+            if (typeof rawSpawn !== "number") {
+                if ("small" in rawSpawn) {
+                    count = rawSpawn[this.scale];
                 } else {
-                    count = Math.random() < count.odds ? 1 : 0;
+                    wasOdds = true;
+                    count = Math.random() < rawSpawn.odds ? 1 : 0;
                 }
+            } else {
+                count = rawSpawn;
             }
             const def = MapObjectDefs.typeToDef(type);
 
@@ -957,10 +968,48 @@ export class GameMap {
                     count,
                 });
             } else {
+                if (this.isLargeBotBattle) {
+                    count = this._scaleLargeFixedSpawn(type, count, def, wasOdds);
+                }
                 objsToSpawn.stage2.push({
                     type,
                     count,
                 });
+            }
+        }
+
+        if (this.isLargeBotBattle) {
+            const bonusByMap: Record<string, Array<{ type: string; count: number }>> = {
+                main: [
+                    { type: "shack_01", count: 3 },
+                    { type: "shack_02", count: 3 },
+                    { type: "hut_01", count: 2 },
+                ],
+                woods: [
+                    { type: "shack_01", count: 4 },
+                    { type: "shack_02", count: 3 },
+                    { type: "hut_01", count: 2 },
+                ],
+                desert: [
+                    { type: "shack_01", count: 4 },
+                    { type: "shack_02", count: 3 },
+                    { type: "hut_01", count: 2 },
+                    { type: "house_red_01", count: 2 },
+                    { type: "barn_01", count: 2 },
+                ],
+                savannah: [
+                    { type: "shack_01", count: 5 },
+                    { type: "shack_02", count: 4 },
+                    { type: "hut_01", count: 3 },
+                    { type: "house_red_01", count: 3 },
+                    { type: "barn_01", count: 2 },
+                ],
+            };
+            const extras = bonusByMap[this.game.config.mapName] || bonusByMap.main;
+            for (const extra of extras) {
+                if (extra.type in RawMapObjectDefs) {
+                    objsToSpawn.stage2.push({ type: extra.type, count: extra.count });
+                }
             }
         }
 
@@ -1060,7 +1109,9 @@ export class GameMap {
                         cabinsToSpawn += util.randomInt(0, 1);
                     }
                 }
-                cabinsToSpawn = math.clamp(cabinsToSpawn, 1, 3);
+                cabinsToSpawn = this.isLargeBotBattle
+                    ? math.clamp(cabinsToSpawn + 2, 2, 5)
+                    : math.clamp(cabinsToSpawn, 1, 3);
 
                 for (let i = 0; i < cabinsToSpawn; i++) {
                     this.genRiverCabin();
@@ -1130,8 +1181,64 @@ export class GameMap {
         }
 
         const multiplier = this.shoreArea / 250000;
-        const count = Math.round(density * multiplier);
+        let boost = 1;
+        if (this.isLargeBotBattle) {
+            if (type.startsWith("shack_") || type.startsWith("outhouse_") || type.startsWith("container_")) {
+                boost = 1.75;
+            } else if (def.type === "loot_spawner") {
+                boost = 1.85;
+            } else if (
+                type.startsWith("crate_") ||
+                type.startsWith("cache_") ||
+                type.startsWith("chest_") ||
+                (def.type === "obstacle" &&
+                    Array.isArray((def as ObstacleDef).loot) &&
+                    (def as ObstacleDef).loot.length > 0 &&
+                    !type.startsWith("barrel_") &&
+                    !type.startsWith("stone_") &&
+                    !type.startsWith("tree_") &&
+                    !type.startsWith("bush_"))
+            ) {
+                boost = 1.65;
+            }
+        }
+        const count = Math.round(density * multiplier * boost);
         this.genFromMapDef(type, count);
+    }
+
+    private _scaleLargeFixedSpawn(type: string, count: number, def: { type: string }, wasOdds: boolean): number {
+        if (type.startsWith("crate_") || type.startsWith("mil_crate_") || type.startsWith("chest_")) {
+            const base = wasOdds ? Math.max(1, count) : count;
+            return Math.min(28, Math.max(base + 1, Math.round(base * 1.85)));
+        }
+        if (type.startsWith("cache_")) {
+            if (type === "cache_04") return count;
+            if (count >= 10) return Math.round(count * 1.45);
+            return Math.max(count, 2);
+        }
+        if (def.type === "building" || def.type === "structure") {
+            const isUniqueOrCover =
+                type.startsWith("bunker_") ||
+                type.startsWith("club_") ||
+                type.startsWith("desert_town_") ||
+                type.startsWith("river_town_") ||
+                type.startsWith("logging_complex_01") ||
+                type.startsWith("logging_complex_02") ||
+                type.startsWith("workshop_complex_") ||
+                type.startsWith("warehouse_complex_") ||
+                type.startsWith("mansion_structure_") ||
+                type.startsWith("police_") ||
+                type.startsWith("bank_") ||
+                type.startsWith("grassy_cover_") ||
+                type.startsWith("brush_clump_") ||
+                type.startsWith("perch_") ||
+                type.startsWith("kopje_patch_") ||
+                type.startsWith("savannah_patch_");
+            if (!isUniqueOrCover && count > 0) {
+                return Math.min(10, Math.max(count + 1, Math.round(count * 1.85)));
+            }
+        }
+        return count;
     }
 
     genFromMapDef(type: string, count: number): void {

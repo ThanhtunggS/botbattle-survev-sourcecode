@@ -9,6 +9,7 @@ import type { ApiServer } from "./apiServer.ts";
 
 export type QueueMode = "ranked_commander" | "casual_commander" | "casual_normal";
 export type BotBattleMode = "commander" | "normal";
+export type BotBattleMapSize = "default" | "large";
 
 export const MAX_ROOM_BOTS = 120;
 export const RANKED_TEAM_BOTS = 60;
@@ -61,6 +62,7 @@ export interface LobbyRoom {
     code: string;
     title: string;
     mapName: string;
+    mapSize: BotBattleMapSize;
     matchType: "ranked" | "casual" | "custom";
     battleMode: BotBattleMode;
     factionCount: number;
@@ -78,6 +80,7 @@ export interface LobbyRoomSnapshot {
     code: string;
     title: string;
     mapName: string;
+    mapSize: BotBattleMapSize;
     matchType: "ranked" | "casual" | "custom";
     battleMode: BotBattleMode;
     factionCount: number;
@@ -695,6 +698,7 @@ export class BotBattleLobby {
             code,
             title: roomTitle,
             mapName,
+            mapSize: "large",
             matchType,
             battleMode,
             factionCount: 2,
@@ -717,6 +721,7 @@ export class BotBattleLobby {
             region: [...this._apiServer.regions.keys()][0] || "local",
             roomCode: room.code,
             mapName: room.mapName,
+            mapSize: room.mapSize,
             factionCount: 2,
             maxBotsPerFaction: RANKED_TEAM_BOTS,
             matchType,
@@ -832,6 +837,7 @@ export class BotBattleLobby {
         frame?: string;
         title?: string;
         mapName?: string;
+        mapSize?: BotBattleMapSize;
         battleMode?: BotBattleMode;
         factionCount?: number;
         maxBotsPerFaction?: number;
@@ -868,10 +874,12 @@ export class BotBattleLobby {
         };
 
         const battleMode: BotBattleMode = params.battleMode === "commander" ? "commander" : "normal";
+        const mapSize: BotBattleMapSize = params.mapSize === "default" ? "default" : "large";
         const room: LobbyRoom = {
             code,
             title,
             mapName,
+            mapSize,
             matchType: "custom",
             battleMode,
             factionCount,
@@ -961,6 +969,7 @@ export class BotBattleLobby {
         patch: {
             title?: string;
             mapName?: string;
+            mapSize?: BotBattleMapSize;
             battleMode?: BotBattleMode;
             factionCount?: number;
             maxBotsPerFaction?: number;
@@ -977,6 +986,9 @@ export class BotBattleLobby {
         }
         if (patch.mapName !== undefined && patch.mapName in MapDefs) {
             room.mapName = patch.mapName;
+        }
+        if (patch.mapSize === "default" || patch.mapSize === "large") {
+            room.mapSize = patch.mapSize;
         }
         if (patch.battleMode === "commander" || patch.battleMode === "normal") {
             room.battleMode = patch.battleMode;
@@ -1278,6 +1290,7 @@ export class BotBattleLobby {
             region: [...this._apiServer.regions.keys()][0] || "local",
             roomCode: room.code,
             mapName: room.mapName,
+            mapSize: room.mapSize,
             factionCount: room.factionCount,
             maxBotsPerFaction: room.maxBotsPerFaction,
             matchType: room.matchType,
@@ -1442,6 +1455,7 @@ export class BotBattleLobby {
             code: room.code,
             title: room.title,
             mapName: room.mapName,
+            mapSize: room.mapSize,
             matchType: room.matchType,
             battleMode: room.battleMode,
             factionCount: room.factionCount,
@@ -1534,6 +1548,7 @@ export class BotBattleLobby {
                 frame: body.frame,
                 title: body.title,
                 mapName: body.mapName,
+                mapSize: body.mapSize === "default" ? "default" : "large",
                 battleMode: body.battleMode === "commander" ? "commander" : "normal",
                 factionCount: body.factionCount,
                 maxBotsPerFaction: body.maxBotsPerFaction,

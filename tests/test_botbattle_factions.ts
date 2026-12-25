@@ -577,4 +577,90 @@ assert.ok(obsView.allies.some((p) => p.teamId === 1) && obsView.allies.some((p) 
 
 console.log("[PASS] Commander 2.0 faction-locked spectate, fallback, unitOrders, targeted deploy, ping suppression, order lifecycle & observer view verified!");
 
+console.log("=== Test 10: Custom mapSize ('default' vs 'large') + Richer Large-Map Buildings & Loot ===");
+function countLootableObstacles(g: Game): number {
+    let cnt = 0;
+    for (const o of g.map.obstacles) {
+        const t = o.type || "";
+        if (t.startsWith("crate_") || t.startsWith("cache_") || t.startsWith("chest_") || t.startsWith("mil_crate_")) {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+for (const mapName of ["main", "woods", "desert", "savannah"] as const) {
+    const t0 = performance.now();
+    const gDef = new Game(`test-def-${mapName}`, {
+        mapName,
+        teamMode: TeamMode.Squad,
+        botBattle: {
+            enabled: true,
+            roomCode: "DEFMAP",
+            factionCount: 2,
+            maxBotsPerFaction: 20,
+            matchType: "custom",
+            mapSize: "default",
+        },
+    });
+    const defMs = Math.round(performance.now() - t0);
+
+    const t1 = performance.now();
+    const gLarge = new Game(`test-lrg-${mapName}`, {
+        mapName,
+        teamMode: TeamMode.Squad,
+        botBattle: {
+            enabled: true,
+            roomCode: "LRGMAP",
+            factionCount: 2,
+            maxBotsPerFaction: 60,
+            matchType: "custom",
+            mapSize: "large",
+        },
+    });
+    const largeMs = Math.round(performance.now() - t1);
+
+    assert.ok(gDef.map.width < 800 && gDef.map.height < 800, `${mapName} default map must be native size (<800), got ${gDef.map.width}x${gDef.map.height}`);
+    assert.ok(gLarge.map.width >= 960 && gLarge.map.height >= 960, `${mapName} large map must be >=960, got ${gLarge.map.width}x${gLarge.map.height}`);
+
+    const defBld = gDef.map.buildings.length;
+    const largeBld = gLarge.map.buildings.length;
+    const defLoot = countLootableObstacles(gDef);
+    const largeLoot = countLootableObstacles(gLarge);
+
+    assert.ok(largeBld > defBld * 1.35, `${mapName} large buildings (${largeBld}) should exceed 1.35x default (${defBld})`);
+    assert.ok(largeLoot > defLoot * 1.8, `${mapName} large loot crates/caches (${largeLoot}) should exceed 1.8x default (${defLoot})`);
+    assert.ok(largeMs < 1500, `${mapName} large map generation took too long (${largeMs}ms)`);
+    console.log(`  [${mapName}] default=${gDef.map.width}x${gDef.map.height} (${defBld} bld, ${defLoot} crates, ${defMs}ms) | large=${gLarge.map.width}x${gLarge.map.height} (${largeBld} bld, ${largeLoot} crates, ${largeMs}ms)`);
+}
+
+// Verify LobbyRoom persists & toggles mapSize and forwards it on startMatch
+const { room: sizeRoom, commander: sizeHost } = lobby.createRoom({
+    hostName: "SizeTester",
+    commanderId: "cmd_size_host",
+    title: "Map Size Room",
+    mapName: "main",
+    mapSize: "default",
+    factionCount: 2,
+    maxBotsPerFaction: 10,
+});
+assert.equal(sizeRoom.mapSize, "default");
+assert.equal(lobby.serializeRoom(sizeRoom).mapSize, "default");
+
+const updRes = lobby.updateConfig(sizeRoom.code, sizeHost.id, { mapSize: "large" });
+assert.ok("ok" in updRes && updRes.ok);
+assert.equal(sizeRoom.mapSize, "large");
+assert.equal(lobby.serializeRoom(sizeRoom).mapSize, "large");
+
+const sizeJoin = lobby.joinRoom({ roomCode: sizeRoom.code, commanderName: "SizeGuest", commanderId: "cmd_size_guest", factionId: 2 });
+assert.ok(!("error" in sizeJoin));
+lobby.setCommanderBots(sizeRoom.code, sizeHost.id, [{ id: "rl5", label: "RL5", count: 2, botRole: "rl" }]);
+lobby.setCommanderBots(sizeRoom.code, sizeJoin.commander.id, [{ id: "norl", label: "NORL", count: 2, botRole: "norl" }]);
+lobby.setReady(sizeRoom.code, sizeJoin.commander.id, true);
+const startSizeRes = await lobby.startMatch(sizeRoom.code, sizeHost.id);
+assert.ok("ok" in startSizeRes && startSizeRes.ok);
+assert.equal(mockApiServer.createdPayload?.mapSize, "large", "startMatch must forward mapSize to createBotBattleGame");
+
+console.log("[PASS] Custom mapSize ('default' vs 'large'), richer large-map buildings & loot, and lobby propagation verified!");
+
 process.exit(0);
