@@ -446,6 +446,7 @@ export interface ConfigType {
          * (awards VICTORY to 1 surviving non-RL team so NORL Win% remains exact; never closes if human is playing/spectating).
          */
         closeRoomWhenNoRl: boolean;
+        disableBotPings?: boolean;
     };
 }
 

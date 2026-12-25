@@ -4472,6 +4472,9 @@ export class Player extends BaseGameObject {
         if (!emoteDef) return;
 
         if (emoteMsg.isPing) {
+            if (Config.performance?.disableBotPings !== false) {
+                return;
+            }
             if (this.debug.teleportToPings) {
                 v2.set(this.pos, msg.pos);
                 this.setPartDirty();

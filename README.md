@@ -4,7 +4,29 @@ Server chuyên dụng cho **Survev Bot Battle** — hỗ trợ **Đấu Hạng &
 
 ---
 
-## Cài đặt & Chạy Ngay (1 Lệnh Duy Nhất — Linux / Ubuntu 22, 24, 26 / Debian / Oracle ARM)
+## Chạy Ngay (Máy Đã Cài Sẵn — 1 Lệnh)
+
+- **Chỉ bật Server Local:**
+```bash
+PATH="$HOME/.local/node-v22/bin:$PATH" node docker-entrypoint.mjs
+```
+- **Bật Server Local + Mở Game cùng lúc** *(giả sử `survev-bot-battle` nằm cùng thư mục cha; tự tắt server khi đóng game)*:
+```bash
+(PATH="$HOME/.local/node-v22/bin:$PATH" node docker-entrypoint.mjs) & SRV_PID=$!; trap "kill $SRV_PID 2>/dev/null" EXIT; sleep 2 && ../survev-bot-battle/MoGame_Linux.sh
+```
+
+> Nếu vừa `git pull` cập nhật mã nguồn mới, chạy lại build + mở ngay bằng 1 lệnh:
+> ```bash
+> PATH="$HOME/.local/node-v22/bin:$PATH" bash -c 'pnpm --dir server build && pnpm --dir client build && node docker-entrypoint.mjs'
+> ```
+> Host cho bạn bè / VPS / Oracle Cloud (đổi IP công khai):
+> ```bash
+> PUBLIC_HOST=<IP_HOAC_DOMAIN_CUA_BAN> FORCE_REWRITE_CONFIG=true PATH="$HOME/.local/node-v22/bin:$PATH" node docker-entrypoint.mjs
+> ```
+
+---
+
+## Cài đặt lần đầu (Máy Trắng Tinh — 1 Lệnh, Ubuntu 22 / 24 / 26 / Debian / Oracle ARM)
 
 Không cần tự cài Node.js, pnpm hay PostgreSQL. Chạy đúng 1 lệnh này từ máy trắng tinh:
 
@@ -64,7 +86,7 @@ File cấu hình `survev-config.hjson` tự động được tạo ở thư mụ
 
 | Cổng | Dịch vụ |
 | --- | --- |
-| `8000` | API Server & BotBattle Realtime Lobby WebSocket (`/api/botbattle/ws`) |
+| `8000` | API Server, BotBattle Realtime Lobby (`/api/botbattle/ws`) & Web Spectate tích hợp |
 | `8001` | GameServer điều phối phòng đấu |
 | `9000–9015` | Các tiến trình phòng đấu Survev thực chiến |
-| `3000` | Web Spectate Client (xem trực tiếp góc nhìn cận cảnh) |
+| `3000` | Web Spectate Client dự phòng (tùy chọn — đã phục vụ trực tiếp trên cổng `8000`) |

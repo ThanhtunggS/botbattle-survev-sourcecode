@@ -524,6 +524,13 @@ applyCommanderActionToGame(spGame, {
 });
 assert.deepEqual({ x: allyB.pos.x, y: allyB.pos.y }, allyBStart, "Targeted deploy preset must leave unselected ally untouched");
 assert.deepEqual({ x: enemyA.pos.x, y: enemyA.pos.y }, enemyStart, "Targeted deploy preset must leave enemy untouched");
-console.log("[PASS] Commander 2.0 faction-locked spectate, fallback, unitOrders & targeted deploy verified!");
+
+// Verify bot map pings (`isPing: true`) are blocked when disableBotPings is enabled
+spGame.commanderPhase = "combat";
+const pingsBefore = spGame.playerBarn.emotes.filter((e) => e.isPing).length;
+allyA.emoteFromMsg({ type: "ping_danger", pos: v2.create(220, 220), isPing: true } as any);
+const pingsAfter = spGame.playerBarn.emotes.filter((e) => e.isPing).length;
+assert.equal(pingsAfter, pingsBefore, "Server must suppress bot map pings (isPing: true) when disableBotPings=true");
+console.log("[PASS] Commander 2.0 faction-locked spectate, fallback, unitOrders, targeted deploy & bot ping suppression verified!");
 
 process.exit(0);

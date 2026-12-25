@@ -88,6 +88,7 @@ export function getConfig(isProduction: boolean, dir: string) {
             minIdleProcs: 1,
             keepAliveTimeoutMs: 25000,
             closeRoomWhenNoRl: false,
+            disableBotPings: true,
         },
     };
 
