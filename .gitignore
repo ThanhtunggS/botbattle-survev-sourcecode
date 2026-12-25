@@ -68,3 +68,29 @@ Temporary Items
 *.vsix
 
 todo.md
+
+# Personal data, accounts, secrets & local runtime configs
+.env.*
+!.env.example
+**/survev-config.hjson
+**/survev-config.json
+registry.json
+userData/
+profiles/
+accounts/
+sessions/
+avatars/
+credentials*
+secrets*
+tokens*
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite*
+*.local.json
+*.local.hjson
+*.cookie*
+*.log
+__pycache__/
+*.pyc
