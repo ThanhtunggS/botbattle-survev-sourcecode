@@ -333,12 +333,18 @@ export function applyCommanderActionToGame(game: Game, msg: CommanderActionPriva
                 if (item.stance === "free") {
                     p.commanderOrder = null;
                 } else if (typeof item.x === "number" && typeof item.y === "number") {
+                    const tx = Math.round(item.x * 10) / 10;
+                    const ty = Math.round(item.y * 10) / 10;
+                    const d0 = Math.hypot(p.pos.x - tx, p.pos.y - ty);
                     p.commanderOrder = {
                         orderId: Number(item.orderId) || Date.now(),
                         stance: item.stance,
-                        x: Math.round(item.x * 10) / 10,
-                        y: Math.round(item.y * 10) / 10,
+                        x: tx,
+                        y: ty,
                         radius: Math.max(4, Number(item.radius) || (item.stance === "hold" ? 14 : 10)),
+                        issuedAt: game.timeRunning,
+                        bestDist: d0,
+                        lastProgressAt: game.timeRunning,
                     };
                 }
             }
@@ -354,12 +360,18 @@ export function applyCommanderActionToGame(game: Game, msg: CommanderActionPriva
             if (msg.order.stance === "free") {
                 p.commanderOrder = null;
             } else if (typeof msg.order.x === "number" && typeof msg.order.y === "number") {
+                const tx = Math.round(msg.order.x * 10) / 10;
+                const ty = Math.round(msg.order.y * 10) / 10;
+                const d0 = Math.hypot(p.pos.x - tx, p.pos.y - ty);
                 p.commanderOrder = {
                     orderId: Number(msg.order.orderId) || Date.now(),
                     stance: msg.order.stance,
-                    x: Math.round(msg.order.x * 10) / 10,
-                    y: Math.round(msg.order.y * 10) / 10,
+                    x: tx,
+                    y: ty,
                     radius: Math.max(4, Number(msg.order.radius) || (msg.order.stance === "hold" ? 14 : 10)),
+                    issuedAt: game.timeRunning,
+                    bestDist: d0,
+                    lastProgressAt: game.timeRunning,
                 };
             }
         }
@@ -498,7 +510,15 @@ export function buildFactionCommanderView(
         visionRad: p.visionRad && p.visionRad > 0
             ? p.visionRad
             : computePlayerVisionRad(p.zoom, p.scope),
-        order: p.order ?? null,
+        order: p.order
+            ? {
+                orderId: p.order.orderId,
+                stance: p.order.stance,
+                x: p.order.x,
+                y: p.order.y,
+                radius: p.order.radius,
+            }
+            : null,
         recentlyFired: Boolean(p.recentlyFired),
     }));
 

@@ -446,17 +446,38 @@ export class Game {
             this.m_camera.m_zoom,
             this.m_camera.m_targetZoom,
         );
-        if (window !== window.parent && (window as unknown as { __cmdEmbed?: boolean }).__cmdEmbed === true) {
-            window.parent.postMessage({
-                type: "cmd_cam_sync",
-                camX: this.m_camera.m_pos.x,
-                camY: this.m_camera.m_pos.y,
-                z: this.m_camera.m_z(),
-                screenW: this.m_camera.m_screenWidth,
-                screenH: this.m_camera.m_screenHeight,
-                activePlayerId: this.m_activeId,
-                spectating: this.m_spectating,
-            }, "*");
+        const cmdWin = window as unknown as {
+            __cmdEmbed?: boolean;
+            __cmdVisible?: boolean;
+            __cmdLastCam?: { x: number; y: number; z: number; pid: number; ts: number };
+        };
+        if (window !== window.parent && cmdWin.__cmdEmbed === true && cmdWin.__cmdVisible !== false) {
+            const nowMs = performance.now();
+            const lc = cmdWin.__cmdLastCam;
+            const cx = this.m_camera.m_pos.x;
+            const cy = this.m_camera.m_pos.y;
+            const cz = this.m_camera.m_z();
+            const pid = this.m_activeId;
+            if (
+                !lc
+                || nowMs - lc.ts > 250
+                || lc.pid !== pid
+                || Math.abs(cx - lc.x) > 0.005
+                || Math.abs(cy - lc.y) > 0.005
+                || Math.abs(cz - lc.z) > 0.005
+            ) {
+                cmdWin.__cmdLastCam = { x: cx, y: cy, z: cz, pid, ts: nowMs };
+                window.parent.postMessage({
+                    type: "cmd_cam_sync",
+                    camX: cx,
+                    camY: cy,
+                    z: cz,
+                    screenW: this.m_camera.m_screenWidth,
+                    screenH: this.m_camera.m_screenHeight,
+                    activePlayerId: pid,
+                    spectating: this.m_spectating,
+                }, "*");
+            }
         }
         this.m_audioManager.cameraPos = v2.copy(this.m_camera.m_pos);
         if (this.m_input.keyPressed(Key.Escape)) {

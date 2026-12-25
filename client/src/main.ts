@@ -865,7 +865,8 @@ export class Application {
         const params = new URLSearchParams(window.location.search);
         if (params.get("embed") !== "commander") return;
         this.isCommanderEmbed = true;
-        (window as unknown as { __cmdEmbed?: boolean }).__cmdEmbed = true;
+        (window as unknown as { __cmdEmbed?: boolean; __cmdVisible?: boolean }).__cmdEmbed = true;
+        (window as unknown as { __cmdVisible?: boolean }).__cmdVisible = true;
 
         if (!document.getElementById("cmd-embed-style")) {
             const style = document.createElement("style");
@@ -907,6 +908,8 @@ export class Application {
                 } else if (msg.type === "cmd_set_audio") {
                     const vol = msg.muted ? 0 : Math.max(0, Math.min(1, Number(msg.volume ?? 0.5)));
                     this.audioManager.setMasterVolume(vol);
+                } else if (msg.type === "cmd_set_visible") {
+                    (window as unknown as { __cmdVisible?: boolean }).__cmdVisible = Boolean(msg.visible);
                 } else if (msg.type === "cmd_ping_bridge") {
                     if (window !== window.parent) {
                         window.parent.postMessage({ type: "cmd_bridge_ready" }, "*");

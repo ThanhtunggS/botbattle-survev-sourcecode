@@ -505,8 +505,17 @@ applyCommanderActionToGame(spGame, {
         { botUnitId: "u_rl5_2", orderId: 101, stance: "hold", x: 350, y: 360, radius: 14 },
     ],
 });
-assert.deepEqual(allyA.commanderOrder, { orderId: 101, stance: "attack_move", x: 310, y: 320, radius: 10 });
-assert.deepEqual(allyB.commanderOrder, { orderId: 101, stance: "hold", x: 350, y: 360, radius: 14 });
+assert.equal(allyA.commanderOrder?.orderId, 101);
+assert.equal(allyA.commanderOrder?.stance, "attack_move");
+assert.equal(allyA.commanderOrder?.x, 310);
+assert.equal(allyA.commanderOrder?.y, 320);
+assert.equal(allyA.commanderOrder?.radius, 10);
+assert.ok(typeof allyA.commanderOrder?.issuedAt === "number", "Internal issuedAt must be stamped");
+assert.equal(allyB.commanderOrder?.orderId, 101);
+assert.equal(allyB.commanderOrder?.stance, "hold");
+assert.equal(allyB.commanderOrder?.x, 350);
+assert.equal(allyB.commanderOrder?.y, 360);
+assert.equal(allyB.commanderOrder?.radius, 14);
 assert.equal(enemyA.commanderOrder, null, "Enemy must never receive cmd1 unitOrders");
 
 // Verify targeted deploy preset (`botUnitIds` + `spacing`)
@@ -531,6 +540,25 @@ const pingsBefore = spGame.playerBarn.emotes.filter((e) => e.isPing).length;
 allyA.emoteFromMsg({ type: "ping_danger", pos: v2.create(220, 220), isPing: true } as any);
 const pingsAfter = spGame.playerBarn.emotes.filter((e) => e.isPing).length;
 assert.equal(pingsAfter, pingsBefore, "Server must suppress bot map pings (isPing: true) when disableBotPings=true");
-console.log("[PASS] Commander 2.0 faction-locked spectate, fallback, unitOrders, targeted deploy & bot ping suppression verified!");
+
+// Verify server auto-clears arrived (<=12.5u), stalled (>7s), and gas-overtaken hold orders
+spGame.timeRunning = 10;
+allyA.commanderOrder = { orderId: 201, stance: "attack_move", x: allyA.pos.x + 11, y: allyA.pos.y, radius: 10, issuedAt: 10, bestDist: 11, lastProgressAt: 10 };
+allyA.update(0.05);
+assert.equal(allyA.commanderOrder, null, "Server must auto-clear arrived order (<=12.5u)");
+
+allyA.commanderOrder = { orderId: 202, stance: "force_march", x: allyA.pos.x + 120, y: allyA.pos.y, radius: 10, issuedAt: 10, bestDist: 120, lastProgressAt: 10 };
+spGame.timeRunning = 18;
+allyA.update(0.05);
+assert.equal(allyA.commanderOrder, null, "Server must auto-clear stalled order (>7s without progress)");
+
+spGame.gas.mode = 1;
+spGame.gas.currentPos = v2.create(480, 480);
+spGame.gas.currentRad = 100;
+allyA.commanderOrder = { orderId: 203, stance: "hold", x: 100, y: 100, radius: 14, issuedAt: 18 };
+allyA.update(0.05);
+assert.equal(allyA.commanderOrder, null, "Server must auto-clear hold order overtaken by red gas");
+
+console.log("[PASS] Commander 2.0 faction-locked spectate, fallback, unitOrders, targeted deploy, ping suppression & order lifecycle verified!");
 
 process.exit(0);

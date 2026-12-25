@@ -1424,6 +1424,9 @@ export class Player extends BaseGameObject {
         x: number;
         y: number;
         radius: number;
+        issuedAt?: number;
+        bestDist?: number;
+        lastProgressAt?: number;
     } | null = null;
 
     constructor(
@@ -1548,13 +1551,36 @@ export class Player extends BaseGameObject {
             return;
         }
 
-        // Auto-clear arrived attack_move / force_march commander orders on server for map sync
-        if (
-            this.commanderOrder
-            && (this.commanderOrder.stance === "attack_move" || this.commanderOrder.stance === "force_march")
-            && v2.distance(this.pos, v2.create(this.commanderOrder.x, this.commanderOrder.y)) <= this.commanderOrder.radius
-        ) {
-            this.commanderOrder = null;
+        // Auto-clear arrived, stalled, expired, or gas-overtaken commander orders on server
+        if (this.commanderOrder) {
+            const ord = this.commanderOrder;
+            const nowT = this.game.timeRunning;
+            if (ord.stance === "attack_move" || ord.stance === "force_march") {
+                const dist = Math.hypot(this.pos.x - ord.x, this.pos.y - ord.y);
+                const arriveRad = Math.max(ord.radius, 12.5);
+                if (dist <= arriveRad) {
+                    this.commanderOrder = null;
+                } else {
+                    if (ord.issuedAt === undefined) ord.issuedAt = nowT;
+                    if (ord.bestDist === undefined) ord.bestDist = dist;
+                    if (ord.lastProgressAt === undefined) ord.lastProgressAt = nowT;
+                    if (dist < ord.bestDist - 2.5) {
+                        ord.bestDist = dist;
+                        ord.lastProgressAt = nowT;
+                    }
+                    if (nowT - ord.lastProgressAt > 7.0 || nowT - ord.issuedAt > 35.0) {
+                        this.commanderOrder = null;
+                    }
+                }
+            } else if (ord.stance === "hold") {
+                const g = this.game.gas;
+                if (g && g.mode > 0) {
+                    const gDist = Math.hypot(ord.x - g.currentPos.x, ord.y - g.currentPos.y);
+                    if (gDist > Math.max(4, g.currentRad - 3)) {
+                        this.commanderOrder = null;
+                    }
+                }
+            }
         }
 
         if (this.game.map.factionMode && this.timeUntilHidden > 0) {

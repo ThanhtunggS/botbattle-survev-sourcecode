@@ -1390,18 +1390,6 @@ export class BotBattleLobby {
                     this._broadcastRoomState(room);
                 } else {
                     const isActiveCommander = room.battleMode === "commander" && !match.over;
-                    this._broadcastToRoom(room, {
-                        type: "live_update",
-                        roomCode: room.code,
-                        gameId: match.gameId,
-                        battleMode: room.battleMode,
-                        aliveCount: match.aliveCount,
-                        timeRunning: match.timeRunning,
-                        winningTeamId: match.winningTeamId,
-                        factionStats: match.factionStats,
-                        livingPlayers: isActiveCommander ? [] : match.livingPlayers,
-                    });
-
                     if (isActiveCommander) {
                         for (const meta of this._clients.values()) {
                             if (meta.roomCode !== room.code || !meta.commanderId) continue;
@@ -1419,6 +1407,18 @@ export class BotBattleLobby {
                             }
                             this._sendJson(meta.ws, view);
                         }
+                    } else {
+                        this._broadcastToRoom(room, {
+                            type: "live_update",
+                            roomCode: room.code,
+                            gameId: match.gameId,
+                            battleMode: room.battleMode,
+                            aliveCount: match.aliveCount,
+                            timeRunning: match.timeRunning,
+                            winningTeamId: match.winningTeamId,
+                            factionStats: match.factionStats,
+                            livingPlayers: match.livingPlayers,
+                        });
                     }
                 }
             }
