@@ -4,7 +4,21 @@ Server chuyên dụng cho **Survev Bot Battle** — hỗ trợ **Đấu Hạng &
 
 ---
 
-## Chạy Ngay (Máy Đã Cài Sẵn — 1 Lệnh)
+## Chạy Ngay 1-Click trên Windows
+
+Chỉ cần **bấm đúp (double-click)** vào file:
+- **`ChayServer_Windows.bat`**
+
+Script tự động kiểm tra & cài **Node.js v22 LTS** (qua `winget` nếu thiếu), kích hoạt **pnpm**, chạy `pnpm install`, build `server` (+ Web Spectate `client`), tự tạo `survev-config.hjson` và chạy server ngay.
+
+> **Host cho bạn bè qua mạng LAN / IP công khai (CMD):**
+> ```bat
+> set PUBLIC_HOST=<IP_HOAC_DOMAIN_CUA_BAN> && set FORCE_REWRITE_CONFIG=true && ChayServer_Windows.bat
+> ```
+
+---
+
+## Chạy Ngay (Máy Đã Cài Sẵn — 1 Lệnh Linux)
 
 - **Chỉ bật Server Local:**
 ```bash

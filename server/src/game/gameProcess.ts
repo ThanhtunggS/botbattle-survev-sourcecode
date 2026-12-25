@@ -240,8 +240,8 @@ class ServerGame extends Game {
                     occupiedBuildingId: this.isCommanderMode ? p.occupiedBuildingId : undefined,
                     inBush: this.isCommanderMode ? p.inBush : undefined,
                     inSmoke: this.isCommanderMode ? p.inSmoke : undefined,
-                    recentlyFired: this.isCommanderMode ? (this.timeRunning - p.lastShotTime) <= 1.8 : undefined,
-                    dir: this.isCommanderMode
+                    recentlyFired: this.botBattle ? (this.timeRunning - p.lastShotTime) <= 1.8 : undefined,
+                    dir: this.botBattle
                         ? { x: Math.round(p.dir.x * 100) / 100, y: Math.round(p.dir.y * 100) / 100 }
                         : undefined,
                     order: this.isCommanderMode ? (p.commanderOrder ?? null) : undefined,
@@ -269,6 +269,20 @@ class ServerGame extends Game {
                         layer: sm.layer,
                     })),
                 }
+                : undefined,
+            smokes: this.botBattle
+                ? this.smokeBarn.smokes.map((sm) => ({
+                    pos: { x: Math.round(sm.pos.x * 10) / 10, y: Math.round(sm.pos.y * 10) / 10 },
+                    rad: Math.round(sm.rad * 10) / 10,
+                    layer: sm.layer,
+                }))
+                : undefined,
+            airdrops: this.botBattle
+                ? this.airdropBarn.airdrops.map((ad) => ({
+                    id: ad.__id,
+                    pos: { x: Math.round(ad.pos.x * 10) / 10, y: Math.round(ad.pos.y * 10) / 10 },
+                    landed: ad.landed,
+                }))
                 : undefined,
             factionStats: this.botBattle
                 ? this.playerBarn.teams.map((t) => {
@@ -425,12 +439,12 @@ setInterval(() => {
     }
 }, 5000);
 
-// Fast live-spectate snapshot update (10 Hz for Commander RTS, 2 Hz otherwise)
+// Fast live-spectate snapshot update (10 Hz for all BotBattle rooms, 2 Hz otherwise)
 let _snapshotTick = 0;
 setInterval(() => {
     if (!game || game.stopped) return;
     _snapshotTick++;
-    if (game.isCommanderMode || _snapshotTick % 5 === 0) {
+    if (game.botBattle || _snapshotTick % 5 === 0) {
         game.updateData();
     }
 }, 100);

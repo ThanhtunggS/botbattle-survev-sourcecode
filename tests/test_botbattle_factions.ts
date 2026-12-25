@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { BotBattleLobby, maxAllowedBotsPerFaction } from "../server/src/api/botBattleLobby.ts";
-import { applyCommanderActionToGame, buildFactionCommanderView, computePlayerVisionRad } from "../server/src/game/commanderEngine.ts";
+import { applyCommanderActionToGame, buildFactionCommanderView, buildObserverBattleView, computePlayerVisionRad } from "../server/src/game/commanderEngine.ts";
 import { Game } from "../server/src/game/game.ts";
 import { SpectateAction } from "../shared/net/spectateMsg.ts";
 import { GameConfig, TeamMode } from "../shared/gameConfig.ts";
@@ -559,6 +559,22 @@ allyA.commanderOrder = { orderId: 203, stance: "hold", x: 100, y: 100, radius: 1
 allyA.update(0.05);
 assert.equal(allyA.commanderOrder, null, "Server must auto-clear hold order overtaken by red gas");
 
-console.log("[PASS] Commander 2.0 faction-locked spectate, fallback, unitOrders, targeted deploy, ping suppression & order lifecycle verified!");
+// Verify buildObserverBattleView exposes all factions cleanly with observerOnly=true (no Fog of War)
+const obsView = buildObserverBattleView("OBS01", {
+    gameId: spGame.id,
+    timeRunning: 20,
+    mapWidth: 960,
+    mapHeight: 960,
+    livingPlayers: [
+        { id: allyA.__id, teamId: 1, name: "RL5_01", pos: { x: 220, y: 220 }, health: 100, kills: 2, layer: 0, weapon: "ak47", visionRad: 40 },
+        { id: enemyA.__id, teamId: 2, name: "Enemy_01", pos: { x: 720, y: 720 }, health: 80, kills: 1, layer: 0, weapon: "m870", visionRad: 40 },
+    ],
+}, 1, false);
+assert.equal(obsView.observerOnly, true, "Observer view must set observerOnly=true");
+assert.equal(obsView.allies.length, 2, "Observer view must expose all living players across all factions");
+assert.equal(obsView.visibleEnemies.length, 0, "Observer view uses unified all-player list with empty visibleEnemies");
+assert.ok(obsView.allies.some((p) => p.teamId === 1) && obsView.allies.some((p) => p.teamId === 2));
+
+console.log("[PASS] Commander 2.0 faction-locked spectate, fallback, unitOrders, targeted deploy, ping suppression, order lifecycle & observer view verified!");
 
 process.exit(0);

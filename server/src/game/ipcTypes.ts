@@ -126,6 +126,8 @@ export interface GameData {
     battleMode?: "commander" | "normal" | "custom";
     commanderState?: CommanderGameState;
     factionStats?: LiveFactionStats[];
+    smokes?: Array<{ pos: { x: number; y: number }; rad: number; layer: number }>;
+    airdrops?: Array<{ id: number; pos: { x: number; y: number }; landed: boolean }>;
 }
 
 export enum ProcessMsgType {

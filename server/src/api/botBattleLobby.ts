@@ -3,7 +3,7 @@ import type { UpgradeWebSocket, WSContext } from "hono/ws";
 import { randomUUID } from "node:crypto";
 import { GameConfig } from "../../../shared/gameConfig.ts";
 import { MapDefs } from "../../../shared/defs/mapDefs.ts";
-import { buildFactionCommanderView } from "../game/commanderEngine.ts";
+import { buildFactionCommanderView, buildObserverBattleView } from "../game/commanderEngine.ts";
 import type { LiveFactionStats, LivePlayerData } from "../game/ipcTypes.ts";
 import type { ApiServer } from "./apiServer.ts";
 
@@ -253,10 +253,10 @@ export class BotBattleLobby {
         if (this._pollTimer) return;
         this._pollTimer = setInterval(() => {
             this._pollTick++;
-            const hasActiveCommander = [...this.rooms.values()].some(
-                (r) => r.status === "in_match" && r.battleMode === "commander" && r.match && !r.match.over,
+            const hasActiveMatch = [...this.rooms.values()].some(
+                (r) => r.status === "in_match" && r.match && !r.match.over,
             );
-            if (hasActiveCommander || this._pollTick % 10 === 0) {
+            if (hasActiveMatch || this._pollTick % 10 === 0) {
                 void this.pollLiveMatches();
             }
         }, 100);
@@ -1390,35 +1390,18 @@ export class BotBattleLobby {
                     this._broadcastRoomState(room);
                 } else {
                     const isActiveCommander = room.battleMode === "commander" && !match.over;
-                    if (isActiveCommander) {
-                        for (const meta of this._clients.values()) {
-                            if (meta.roomCode !== room.code || !meta.commanderId) continue;
-                            const cmd = room.commanders.get(meta.commanderId);
-                            if (!cmd) continue;
-                            const includeLayout = !meta.sentLayoutGames.has(match.gameId) && Boolean(liveGame.mapLayout);
-                            const view = buildFactionCommanderView(
-                                room.code,
-                                liveGame,
-                                cmd.factionId,
-                                includeLayout,
-                            );
-                            if (includeLayout) {
-                                meta.sentLayoutGames.add(match.gameId);
-                            }
-                            this._sendJson(meta.ws, view);
+                    for (const meta of this._clients.values()) {
+                        if (meta.roomCode !== room.code || !meta.commanderId) continue;
+                        const cmd = room.commanders.get(meta.commanderId);
+                        if (!cmd) continue;
+                        const includeLayout = !meta.sentLayoutGames.has(match.gameId) && Boolean(liveGame.mapLayout);
+                        const view = isActiveCommander
+                            ? buildFactionCommanderView(room.code, liveGame, cmd.factionId, includeLayout)
+                            : buildObserverBattleView(room.code, liveGame, cmd.factionId, includeLayout);
+                        if (includeLayout) {
+                            meta.sentLayoutGames.add(match.gameId);
                         }
-                    } else {
-                        this._broadcastToRoom(room, {
-                            type: "live_update",
-                            roomCode: room.code,
-                            gameId: match.gameId,
-                            battleMode: room.battleMode,
-                            aliveCount: match.aliveCount,
-                            timeRunning: match.timeRunning,
-                            winningTeamId: match.winningTeamId,
-                            factionStats: match.factionStats,
-                            livingPlayers: match.livingPlayers,
-                        });
+                        this._sendJson(meta.ws, view);
                     }
                 }
             }
@@ -1852,6 +1835,25 @@ export class BotBattleLobby {
                             }
                             case "leave_room": {
                                 if (meta.roomCode && meta.commanderId) {
+                                    this.leaveRoom(meta.roomCode, meta.commanderId);
+                                }
+                                meta.roomCode = null;
+                                break;
+                            }
+                            case "resign_match": {
+                                if (meta.roomCode && meta.commanderId) {
+                                    const room = this.rooms.get(meta.roomCode);
+                                    const cmd = room?.commanders.get(meta.commanderId);
+                                    if (room && cmd) {
+                                        this._broadcastToRoom(room, {
+                                            type: "chat",
+                                            from: "Hệ thống",
+                                            commanderId: "system",
+                                            factionId: cmd.factionId,
+                                            text: `${cmd.name} đã đầu hàng và thoát trận.`,
+                                            ts: Date.now(),
+                                        });
+                                    }
                                     this.leaveRoom(meta.roomCode, meta.commanderId);
                                 }
                                 meta.roomCode = null;

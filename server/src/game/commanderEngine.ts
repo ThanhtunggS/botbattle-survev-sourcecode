@@ -421,6 +421,7 @@ export function isEnemyVisibleToFaction(
 
 export interface FactionCommanderView {
     type: "commander_view";
+    observerOnly?: boolean;
     roomCode: string;
     gameId: string;
     phase: CommanderGameState["phase"];
@@ -438,6 +439,7 @@ export interface FactionCommanderView {
     over: boolean;
     allies: Array<{
         id: number;
+        teamId?: number;
         name: string;
         botLabel?: string;
         botUnitId?: string;
@@ -543,10 +545,10 @@ export function buildFactionCommanderView(
         });
     }
 
-    const smokes = (cs?.smokes || []).filter((sm) =>
+    const smokes = (cs?.smokes || gameData.smokes || []).filter((sm) =>
         allies.some((a) => Math.hypot(a.pos.x - sm.pos.x, a.pos.y - sm.pos.y) <= a.visionRad + sm.rad),
     );
-    const airdrops = (cs?.airdrops || []).filter((ad) =>
+    const airdrops = (cs?.airdrops || gameData.airdrops || []).filter((ad) =>
         ad.landed || allies.some((a) => Math.hypot(a.pos.x - ad.pos.x, a.pos.y - ad.pos.y) <= a.visionRad + 12),
     );
 
@@ -579,6 +581,77 @@ export function buildFactionCommanderView(
         airdrops,
     };
 
+    if (includeLayout && gameData.mapLayout) {
+        view.mapLayout = gameData.mapLayout;
+    }
+    return view;
+}
+
+/**
+ * Full-map read-only observer snapshot for Normal & Custom battles (no Fog of War, zero orders).
+ * NEVER use for Commander Mode (which strictly uses buildFactionCommanderView with Fog of War).
+ */
+export function buildObserverBattleView(
+    roomCode: string,
+    gameData: Partial<GameData> & { gameId?: string; id?: string; mapLayout?: LiveMapLayout | null },
+    viewerFactionId: number,
+    includeLayout = false,
+): FactionCommanderView {
+    const rawPlayers = Array.isArray(gameData.livingPlayers) ? gameData.livingPlayers : [];
+    const allPlayers = rawPlayers
+        .filter((p) => !p.disconnected)
+        .map((p) => ({
+            id: p.id,
+            teamId: p.teamId,
+            name: p.name,
+            botLabel: p.botLabel,
+            botUnitId: p.botUnitId,
+            commanderId: p.commanderId,
+            commanderName: p.commanderName,
+            pos: p.pos,
+            dir: p.dir,
+            health: p.health,
+            downed: p.downed,
+            kills: p.kills,
+            layer: p.layer,
+            weapon: p.weapon,
+            scope: p.scope || "1xscope",
+            visionRad: p.visionRad && p.visionRad > 0
+                ? p.visionRad
+                : computePlayerVisionRad(p.zoom, p.scope),
+            order: null,
+            recentlyFired: Boolean(p.recentlyFired),
+        }));
+
+    const view: FactionCommanderView = {
+        type: "commander_view",
+        observerOnly: true,
+        roomCode,
+        gameId: String(gameData.gameId || gameData.id || ""),
+        phase: "combat",
+        deployTimeLeft: 0,
+        readyCommanders: [],
+        timeRunning: Number(gameData.timeRunning || 0),
+        startedTime: Number(gameData.startedTime || 0),
+        mapWidth: Number(gameData.mapWidth || 960),
+        mapHeight: Number(gameData.mapHeight || 960),
+        gas: gameData.gas || {
+            mode: 0,
+            currentPos: { x: 480, y: 480 },
+            currentRad: 480,
+            posNew: { x: 480, y: 480 },
+            radNew: 480,
+        },
+        factionId: viewerFactionId,
+        deploymentZone: null,
+        factionStats: gameData.factionStats || [],
+        winningTeamId: Number(gameData.winningTeamId || 0),
+        over: Boolean(gameData.over),
+        allies: allPlayers,
+        visibleEnemies: [],
+        smokes: gameData.smokes || [],
+        airdrops: gameData.airdrops || [],
+    };
     if (includeLayout && gameData.mapLayout) {
         view.mapLayout = gameData.mapLayout;
     }
