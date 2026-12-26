@@ -271,12 +271,14 @@ assert.equal(revealed.factions[1].usedBots, 60);
 
 assert.equal(mockApiServer.createdPayload.factionCount, 2);
 assert.equal(mockApiServer.createdPayload.maxBotsPerFaction, 60);
-assert.equal(mockApiServer.createdPayload.playerData.length, 120);
-const t1Count = mockApiServer.createdPayload.playerData.filter((p: any) => p.factionId === 1).length;
-const t2Count = mockApiServer.createdPayload.playerData.filter((p: any) => p.factionId === 2).length;
-assert.equal(t1Count, 60);
-assert.equal(t2Count, 60);
-console.log("[PASS] Ranked 60v60 Ready Check -> Blind Draft -> Reveal verified (60 vs 60 = 120 bots)!");
+assert.equal(mockApiServer.createdPayload.battleMode, "war_general");
+const allPd = mockApiServer.createdPayload.playerData;
+assert.equal(allPd.length, 125, "Ranked War General: 120 bots + 5 War Generals (2 vs 3)");
+assert.equal(allPd.filter((p: any) => !p.isWarGeneral && p.factionId === 1).length, 60);
+assert.equal(allPd.filter((p: any) => !p.isWarGeneral && p.factionId === 2).length, 60);
+assert.equal(allPd.filter((p: any) => p.isWarGeneral && p.factionId === 1).length, 2);
+assert.equal(allPd.filter((p: any) => p.isWarGeneral && p.factionId === 2).length, 3);
+console.log("[PASS] Ranked War General 60v60 (+5 Generals) Ready Check -> Blind Draft -> Reveal verified!");
 
 console.log("=== Test 4: Commander Mode Deployment Phase, Presets & Ready-Early ===");
 const cmdGame = new Game("test-commander-01", {
@@ -1031,5 +1033,141 @@ console.log("\n=== TEST 13: Mid-Match Stability Guards (HTTP error, staggered jo
     lobby.missingPollsBeforeEnd = 15;
 }
 console.log("[PASS] All mid-match stability guards (Test 13) verified!");
+
+// 14. War General Mode: Loadout, Regicide (Downed -> Revivable -> Killed = Instant Defeat + Loot Drop), Dispatch & 4 Queues
+console.log("\n=== TEST 14: War General Mode (Full Lv3 + 2x SV-98 + 8x, Regicide, 60+1 Dispatch & 4 Queues) ===");
+{
+    // 14a. Independent queues (ranked_war_general, casual_war_general, casual_commander, casual_normal)
+    const wgR = lobby.createOrGetParty({ commanderId: "wg_r1", name: "WGR1", queueMode: "ranked_war_general" });
+    const wgC = lobby.createOrGetParty({ commanderId: "wg_c1", name: "WGC1", queueMode: "casual_war_general" });
+    const wgCmd = lobby.createOrGetParty({ commanderId: "wg_cmd1", name: "WGCMD1", queueMode: "casual_commander" });
+    const wgNrm = lobby.createOrGetParty({ commanderId: "wg_nrm1", name: "WGNRM1", queueMode: "casual_normal" });
+    assert.equal(wgR.queueMode, "ranked_war_general");
+    assert.equal(wgC.queueMode, "casual_war_general");
+    assert.equal(wgCmd.queueMode, "casual_commander");
+    assert.equal(wgNrm.queueMode, "casual_normal");
+    const wr1 = await lobby.startRankedQueue("wg_r1");
+    const wr2 = await lobby.startRankedQueue("wg_c1");
+    const wr3 = await lobby.startRankedQueue("wg_cmd1");
+    const wr4 = await lobby.startRankedQueue("wg_nrm1");
+    assert.equal((wr1 as any).matched, false, "ranked_war_general must not cross-match");
+    assert.equal((wr2 as any).matched, false, "casual_war_general must not cross-match");
+    assert.equal((wr3 as any).matched, false, "casual_commander must not cross-match");
+    assert.equal((wr4 as any).matched, false, "casual_normal must not cross-match");
+    lobby.cancelRankedQueue("wg_r1");
+    lobby.cancelRankedQueue("wg_c1");
+    lobby.cancelRankedQueue("wg_cmd1");
+    lobby.cancelRankedQueue("wg_nrm1");
+
+    // 14b. buildDispatchPlan generates 60 bot tokens + 1 generalToken per commander
+    const { room: wgRoom } = lobby.createRoom({
+        commanderId: "wg_d1",
+        hostName: "GenAlpha",
+        title: "WarGenTest",
+        battleMode: "war_general",
+        factionCount: 2,
+        maxBotsPerFaction: 60,
+    });
+    lobby.joinRoom({ roomCode: wgRoom.code, commanderId: "wg_d2", commanderName: "GenBeta", factionId: 2 });
+    wgRoom.commanders.get("wg_d1")!.bots = [{ id: "rl5", label: "RL5", count: 60, botRole: "rl" }];
+    wgRoom.commanders.get("wg_d2")!.bots = [{ id: "norl", label: "NORL", count: 60, botRole: "norl" }];
+    const plan = lobby.buildDispatchPlan(wgRoom);
+    assert.equal(plan.playerData.length, 122, "60v60 War General must dispatch 120 bots + 2 Generals");
+    assert.ok(plan.generalTokensByCommander.get("wg_d1"));
+    assert.ok(plan.generalTokensByCommander.get("wg_d2"));
+    const genEntry = plan.playerData.find((p) => p.joinToken === plan.generalTokensByCommander.get("wg_d1"));
+    assert.equal(genEntry?.isWarGeneral, true);
+    assert.equal(genEntry?.botUnitId, "");
+    assert.equal(genEntry?.botRole, "human");
+    lobby.leaveRoom(wgRoom.code, "wg_d1");
+    lobby.leaveRoom(wgRoom.code, "wg_d2");
+
+    // 14c. Engine loadout + Downed stays alive + Killed drops SV-98 loot & triggers instant Regicide defeat
+    const wg = new Game("wargen-engine", {
+        mapName: "main",
+        teamMode: TeamMode.Squad,
+        botBattle: {
+            enabled: true,
+            roomCode: "WG0001",
+            factionCount: 2,
+            maxBotsPerFaction: 60,
+            generalCount: 2,
+            battleMode: "war_general",
+        },
+    });
+    assert.equal(wg.isCommanderMode, true);
+    assert.equal(wg.isWarGeneralMode, true);
+    assert.equal(wg.maxAllowedPlayers, 122, "maxAllowedPlayers must be 120 bots + 2 Generals");
+
+    const wt1 = wg.playerBarn.teams[0];
+    const wt2 = wg.playerBarn.teams[1];
+    const { group: wg1 } = wg.playerBarn.getGroupAndTeam({ playerCount: 1, groupHashToJoin: "", autoFill: false }, 1)!;
+    const { group: wg2 } = wg.playerBarn.getGroupAndTeam({ playerCount: 1, groupHashToJoin: "", autoFill: false }, 2)!;
+    const gen1 = wg.playerBarn.addTestPlayer({ name: "Gen1", pos: v2.create(200, 200), group: wg1, team: wt1 });
+    gen1.isWarGeneral = true;
+    gen1.botRole = "human";
+    gen1.botUnitId = "";
+    gen1.commanderId = "wg_d1";
+    gen1.applyWarGeneralLoadout();
+
+    // Verify full Lv3 + 2x SV-98 + 8x scope + full healing/adrenaline
+    assert.equal(gen1.helmet, "helmet03");
+    assert.equal(gen1.chest, "chest03");
+    assert.equal(gen1.backpack, "backpack03");
+    assert.equal(gen1.weapons[0].type, "sv98");
+    assert.equal(gen1.weapons[1].type, "sv98");
+    assert.ok(gen1.weapons[0].ammo > 0 && gen1.weapons[1].ammo > 0, "Both SV-98s must be loaded");
+    assert.equal(gen1.scope, "8xscope");
+    assert.equal(gen1.invManager.get("762mm"), gen1.invManager.getMaxCapacity("762mm"));
+    assert.equal(gen1.invManager.get("bandage"), gen1.invManager.getMaxCapacity("bandage"));
+    assert.equal(gen1.invManager.get("healthkit"), gen1.invManager.getMaxCapacity("healthkit"));
+    assert.equal(gen1.invManager.get("soda"), gen1.invManager.getMaxCapacity("soda"));
+    assert.equal(gen1.invManager.get("painkiller"), gen1.invManager.getMaxCapacity("painkiller"));
+
+    const bot1 = wg.playerBarn.addTestPlayer({ name: "F1_Guard", pos: v2.create(210, 210), group: wg1, team: wt1 });
+    const gen2 = wg.playerBarn.addTestPlayer({ name: "Gen2", pos: v2.create(700, 700), group: wg2, team: wt2 });
+    gen2.isWarGeneral = true;
+    gen2.botRole = "human";
+    gen2.applyWarGeneralLoadout();
+    const bot2 = wg.playerBarn.addTestPlayer({ name: "F2_Guard", pos: v2.create(710, 710), group: wg2, team: wt2 });
+
+    wg.commanderPhase = "combat";
+    wg.started = true;
+    wg.startedTime = 35;
+
+    // Knock Gen1 down -> NOT game over while F1_Guard lives!
+    gen1.damage({ amount: 250, damageType: GameConfig.DamageType.Player, dir: v2.create(1, 0), source: gen2 });
+    assert.equal(gen1.downed, true, "General must go down normally when downed by enemy");
+    assert.equal(gen1.dead, false, "Downed General must not be dead yet");
+    assert.equal(wg.over, false, "Game must continue while General is downed (revivable!)");
+
+    // Verify commander order NEVER moves human General
+    applyCommanderActionToGame(wg, {
+        gameId: wg.id,
+        action: "order",
+        commanderId: "wg_d1",
+        botUnitIds: [""],
+        order: { orderId: 99, stance: "force_march", x: 500, y: 500 },
+    });
+    assert.equal(gen1.commanderOrder, null, "Human General must never receive bot RTS order");
+
+    // Finish Gen1 -> drops SV-98 loot naturally AND triggers instant Regicide defeat for Faction 1!
+    const lootBefore = wg.lootBarn.loots.length;
+    gen1.kill({ damageType: GameConfig.DamageType.Player, dir: v2.create(1, 0), source: gen2 });
+    assert.equal(gen1.dead, true);
+    assert.ok(wg.lootBarn.loots.length > lootBefore, "Fallen General must drop loot naturally");
+    assert.ok(
+        wg.lootBarn.loots.some((l) => l.type === "sv98"),
+        "Fallen General must drop SV-98 onto battlefield",
+    );
+    assert.equal(bot1.dead, true, "Faction 1 bots must fall when General dies");
+    assert.equal(gen2.dead, false, "Enemy General must remain alive");
+    assert.equal(bot2.dead, false, "Enemy bots must remain alive");
+    assert.equal(wg.over, true, "Game must end immediately when all Generals of a faction die");
+    assert.equal(wg.winningTeamId, 2);
+    assert.equal(wg.endReason, "general_fallen");
+    assert.equal(wg.fallenGeneralFactionId, 1);
+}
+console.log("[PASS] War General Mode (Test 14) verified!");
 
 process.exit(0);

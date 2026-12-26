@@ -250,6 +250,7 @@ class ServerGame extends Game {
                     commanderName: p.commanderName || undefined,
                     botUnitId: p.botUnitId || undefined,
                     botLabel: p.botLabel || undefined,
+                    isWarGeneral: p.isWarGeneral || undefined,
                     scope: p.scope || "1xscope",
                     zoom: Math.round((p.zoom || 28) * 10) / 10,
                     visionRad: computePlayerVisionRad(p.zoom, p.scope),
@@ -266,6 +267,8 @@ class ServerGame extends Game {
             mapLayout,
             over: this.over,
             winningTeamId: this.winningTeamId,
+            endReason: this.endReason || undefined,
+            fallenGeneralFactionId: this.fallenGeneralFactionId || undefined,
             botBattleRoomCode: this.botBattle?.roomCode,
             battleMode: this.botBattle?.battleMode,
             commanderState: this.isCommanderMode
@@ -306,8 +309,14 @@ class ServerGame extends Game {
                     let downed = 0;
                     let dead = 0;
                     let kills = 0;
+                    let generalsAlive = 0;
+                    let generalsTotal = 0;
                     for (const p of t.players) {
                         kills += p.kills;
+                        if (p.isWarGeneral) {
+                            generalsTotal++;
+                            if (!p.dead) generalsAlive++;
+                        }
                         if (p.dead) {
                             dead++;
                         } else {
@@ -322,6 +331,8 @@ class ServerGame extends Game {
                         dead,
                         total: t.players.length,
                         kills,
+                        generalsAlive: this.isWarGeneralMode ? generalsAlive : undefined,
+                        generalsTotal: this.isWarGeneralMode ? generalsTotal : undefined,
                     };
                 })
                 : undefined,

@@ -7,9 +7,28 @@ import { buildFactionCommanderView, buildObserverBattleView } from "../game/comm
 import type { LiveFactionStats, LivePlayerData } from "../game/ipcTypes.ts";
 import type { ApiServer } from "./apiServer.ts";
 
-export type QueueMode = "ranked_commander" | "casual_commander" | "casual_normal";
-export type BotBattleMode = "commander" | "normal";
+export type QueueMode = "ranked_war_general" | "casual_war_general" | "ranked_commander" | "casual_commander" | "casual_normal";
+export type BotBattleMode = "war_general" | "commander" | "normal";
 export type BotBattleMapSize = "default" | "large";
+
+export function isTacticalMode(mode: BotBattleMode): boolean {
+    return mode === "commander" || mode === "war_general";
+}
+
+export function queueModeToBattleMode(q: QueueMode): BotBattleMode {
+    if (q === "ranked_war_general" || q === "casual_war_general") return "war_general";
+    if (q === "casual_normal") return "normal";
+    return "commander";
+}
+
+export function isRankedQueueMode(q: QueueMode): boolean {
+    return q === "ranked_war_general" || q === "ranked_commander";
+}
+
+export function sanitizeBattleMode(raw: unknown, fallback: BotBattleMode = "normal"): BotBattleMode {
+    if (raw === "war_general" || raw === "commander" || raw === "normal") return raw;
+    return fallback;
+}
 
 export const MAX_ROOM_BOTS = 120;
 export const RANKED_TEAM_BOTS = 60;
@@ -103,6 +122,8 @@ export interface LobbyMatchInfo {
     aliveCount: number;
     timeRunning: number;
     missingPollCount?: number;
+    endReason?: string;
+    fallenGeneralFactionId?: number;
     factionStats: LiveFactionStats[];
     livingPlayers: LivePlayerData[];
 }
@@ -282,10 +303,16 @@ export function normalizePartyLoadout(bots: LobbyBotSlot[], quota: number): Lobb
 }
 
 function normalizeQueueMode(raw: unknown): QueueMode {
-    if (raw === "casual_commander" || raw === "casual_normal" || raw === "ranked_commander") {
+    if (
+        raw === "ranked_war_general"
+        || raw === "casual_war_general"
+        || raw === "casual_commander"
+        || raw === "casual_normal"
+        || raw === "ranked_commander"
+    ) {
         return raw;
     }
-    return "ranked_commander";
+    return "ranked_war_general";
 }
 
 export class BotBattleLobby {
@@ -294,6 +321,8 @@ export class BotBattleLobby {
     readonly parties = new Map<string, RankedParty>();
     readonly pendingChecks = new Map<string, PendingMatchCheck>();
     readonly queues: Record<QueueMode, string[]> = {
+        ranked_war_general: [],
+        casual_war_general: [],
         ranked_commander: [],
         casual_commander: [],
         casual_normal: [],
@@ -307,7 +336,7 @@ export class BotBattleLobby {
     surrenderVoteDurationMs = SURRENDER_VOTE_DURATION_MS;
     missingPollsBeforeEnd = 15;
     get rankedQueue(): string[] {
-        return this.queues.ranked_commander;
+        return this.queues.ranked_war_general;
     }
 
     private readonly _clients = new Map<string, WsConnectionMeta>();
@@ -486,7 +515,7 @@ export class BotBattleLobby {
         const party: RankedParty = {
             id,
             leaderId: online.id,
-            queueMode: requestedMode || "ranked_commander",
+            queueMode: requestedMode || "ranked_war_general",
             status: "forming",
             queueStartedAt: null,
             members: new Map([[online.id, member]]),
@@ -716,7 +745,7 @@ export class BotBattleLobby {
     }
 
     async tryMatchRankedQueue(): Promise<{ checkId: string; queueMode: QueueMode; battleMode: BotBattleMode; matchType: "ranked" | "casual" } | null> {
-        return await this.tryMatchQueue("ranked_commander");
+        return await this.tryMatchQueue("ranked_war_general");
     }
 
     async tryMatchQueue(queueMode: QueueMode): Promise<{ checkId: string; queueMode: QueueMode; battleMode: BotBattleMode; matchType: "ranked" | "casual" } | null> {
@@ -740,8 +769,8 @@ export class BotBattleLobby {
         if (!partyA || !partyB) return null;
 
         const check = this._createPendingMatchCheck(queueMode, partyA, partyB);
-        const matchType: "ranked" | "casual" = queueMode === "ranked_commander" ? "ranked" : "casual";
-        const battleMode: BotBattleMode = queueMode === "casual_normal" ? "normal" : "commander";
+        const matchType: "ranked" | "casual" = isRankedQueueMode(queueMode) ? "ranked" : "casual";
+        const battleMode: BotBattleMode = queueModeToBattleMode(queueMode);
         return { checkId: check.id, queueMode, battleMode, matchType };
     }
 
@@ -906,11 +935,17 @@ export class BotBattleLobby {
         if (!partyA || !partyB) return null;
 
         const queueMode = check.queueMode;
-        const matchType: "ranked" | "casual" = queueMode === "ranked_commander" ? "ranked" : "casual";
-        const battleMode: BotBattleMode = queueMode === "casual_normal" ? "normal" : "commander";
-        const roomTitle = queueMode === "ranked_commander"
-            ? "Đấu Hạng Commander 60v60"
-            : (queueMode === "casual_commander" ? "Đấu Thường Commander 60v60" : "Normal Battle 60v60");
+        const matchType: "ranked" | "casual" = isRankedQueueMode(queueMode) ? "ranked" : "casual";
+        const battleMode: BotBattleMode = queueModeToBattleMode(queueMode);
+        const roomTitle = queueMode === "ranked_war_general"
+            ? "Đấu Hạng War General 60v60"
+            : queueMode === "casual_war_general"
+                ? "Đấu Thường War General 60v60"
+                : queueMode === "ranked_commander"
+                    ? "Đấu Hạng Commander 60v60"
+                    : queueMode === "casual_commander"
+                        ? "Đấu Thường Commander 60v60"
+                        : "Normal Battle 60v60";
 
         const mapName = RANKED_MAP_POOL[Math.floor(Math.random() * RANKED_MAP_POOL.length)];
         const code = this._genRoomCode();
@@ -1274,7 +1309,7 @@ export class BotBattleLobby {
             });
         }
 
-        const { playerData, tokensByCommander } = this.buildDispatchPlan(room);
+        const { playerData, tokensByCommander, generalTokensByCommander } = this.buildDispatchPlan(room);
         const createPromise = this._apiServer.createBotBattleGame({
             region: [...this._apiServer.regions.keys()][0] || "local",
             roomCode: room.code,
@@ -1282,6 +1317,7 @@ export class BotBattleLobby {
             mapSize: room.mapSize,
             factionCount: room.factionCount,
             maxBotsPerFaction: room.maxBotsPerFaction,
+            generalCount: room.battleMode === "war_general" ? room.commanders.size : 0,
             matchType: room.matchType,
             battleMode: room.battleMode,
             factions: room.factions,
@@ -1322,6 +1358,8 @@ export class BotBattleLobby {
                 aliveCount: playerData.length,
                 timeRunning: 0,
                 missingPollCount: 0,
+                endReason: "",
+                fallenGeneralFactionId: 0,
                 factionStats: [],
                 livingPlayers: [],
             };
@@ -1338,6 +1376,7 @@ export class BotBattleLobby {
                     battleMode: room.battleMode,
                     room: this.serializeRoom(room),
                     tokens,
+                    generalToken: generalTokensByCommander.get(cmdId) || null,
                 });
             }
         };
@@ -1837,7 +1876,7 @@ export class BotBattleLobby {
             joinedAt: now,
         };
 
-        const battleMode: BotBattleMode = params.battleMode === "commander" ? "commander" : "normal";
+        const battleMode: BotBattleMode = sanitizeBattleMode(params.battleMode, "normal");
         const mapSize: BotBattleMapSize = params.mapSize === "default" ? "default" : "large";
         const room: LobbyRoom = {
             code,
@@ -1957,7 +1996,7 @@ export class BotBattleLobby {
         if (patch.mapSize === "default" || patch.mapSize === "large") {
             room.mapSize = patch.mapSize;
         }
-        if (patch.battleMode === "commander" || patch.battleMode === "normal") {
+        if (patch.battleMode === "war_general" || patch.battleMode === "commander" || patch.battleMode === "normal") {
             room.battleMode = patch.battleMode;
         }
         if (patch.factionCount !== undefined) {
@@ -2182,9 +2221,11 @@ export class BotBattleLobby {
             commanderName: string;
             botUnitId: string;
             botLabel: string;
-            botRole: "rl" | "norl";
+            botRole: "rl" | "norl" | "human";
+            isWarGeneral?: boolean;
         }>;
         tokensByCommander: Map<string, MatchDispatchToken[]>;
+        generalTokensByCommander: Map<string, string>;
     } {
         const playerData: Array<{
             joinToken: string;
@@ -2195,12 +2236,30 @@ export class BotBattleLobby {
             commanderName: string;
             botUnitId: string;
             botLabel: string;
-            botRole: "rl" | "norl";
+            botRole: "rl" | "norl" | "human";
+            isWarGeneral?: boolean;
         }> = [];
         const tokensByCommander = new Map<string, MatchDispatchToken[]>();
+        const generalTokensByCommander = new Map<string, string>();
         let unitSeq = 0;
 
         for (const cmd of room.commanders.values()) {
+            if (room.battleMode === "war_general") {
+                const genToken = randomUUID();
+                playerData.push({
+                    joinToken: genToken,
+                    userId: null,
+                    ip: "127.0.0.1",
+                    factionId: cmd.factionId,
+                    commanderId: cmd.id,
+                    commanderName: cmd.name,
+                    botUnitId: "",
+                    botLabel: cmd.name,
+                    botRole: "human",
+                    isWarGeneral: true,
+                });
+                generalTokensByCommander.set(cmd.id, genToken);
+            }
             const list: MatchDispatchToken[] = [];
             for (const slot of cmd.bots) {
                 for (let i = 0; i < slot.count; i++) {
@@ -2230,7 +2289,7 @@ export class BotBattleLobby {
             }
             tokensByCommander.set(cmd.id, list);
         }
-        return { playerData, tokensByCommander };
+        return { playerData, tokensByCommander, generalTokensByCommander };
     }
 
     async startMatch(roomCode: string, actorId: string): Promise<{ ok: true; status: "drafting"; roomCode: string } | { error: string }> {
@@ -2278,7 +2337,7 @@ export class BotBattleLobby {
         const room = this.rooms.get(roomCode.toUpperCase());
         if (!room || !room.match) return { error: "match_not_active" };
         let allowedTeamId: number | undefined;
-        if (room.battleMode === "commander") {
+        if (isTacticalMode(room.battleMode)) {
             const cid = sanitizeText(opts?.commanderId, 64);
             if (!cid) return { error: "commander_required" };
             const cmd = room.commanders.get(cid);
@@ -2320,6 +2379,8 @@ export class BotBattleLobby {
                                 type: "match_over",
                                 roomCode: room.code,
                                 winningTeamId: match.winningTeamId,
+                                endReason: match.endReason || "",
+                                fallenGeneralFactionId: match.fallenGeneralFactionId || 0,
                                 factionStats: match.factionStats,
                                 livingPlayers: match.livingPlayers,
                             });
@@ -2334,6 +2395,8 @@ export class BotBattleLobby {
                 match.aliveCount = Number(liveGame.aliveCount ?? match.aliveCount);
                 match.timeRunning = Number(liveGame.timeRunning ?? match.timeRunning);
                 match.winningTeamId = Number(liveGame.winningTeamId ?? match.winningTeamId);
+                match.endReason = String(liveGame.endReason || match.endReason || "");
+                match.fallenGeneralFactionId = Number(liveGame.fallenGeneralFactionId || match.fallenGeneralFactionId || 0);
                 match.livingPlayers = Array.isArray(liveGame.livingPlayers) ? liveGame.livingPlayers : [];
                 match.factionStats = Array.isArray(liveGame.factionStats) ? liveGame.factionStats : [];
 
@@ -2346,12 +2409,14 @@ export class BotBattleLobby {
                         type: "match_over",
                         roomCode: room.code,
                         winningTeamId: match.winningTeamId,
+                        endReason: match.endReason || "",
+                        fallenGeneralFactionId: match.fallenGeneralFactionId || 0,
                         factionStats: match.factionStats,
                         livingPlayers: match.livingPlayers,
                     });
                     this._broadcastRoomState(room);
                 } else {
-                    const isActiveCommander = room.battleMode === "commander" && !match.over;
+                    const isActiveCommander = isTacticalMode(room.battleMode) && !match.over;
                     for (const meta of this._clients.values()) {
                         if (meta.roomCode !== room.code || !meta.commanderId) continue;
                         const cmd = room.commanders.get(meta.commanderId);
@@ -2394,7 +2459,7 @@ export class BotBattleLobby {
         const safeMatch = room.match
             ? {
                 ...room.match,
-                livingPlayers: room.battleMode === "commander" && !room.match.over
+                livingPlayers: isTacticalMode(room.battleMode) && !room.match.over
                     ? []
                     : room.match.livingPlayers,
             }
@@ -2471,8 +2536,10 @@ export class BotBattleLobby {
                 rankedTeamBots: RANKED_TEAM_BOTS,
                 rooms: this.rooms.size,
                 online: this.onlineCommanders.size,
-                queueSize: this.queues.ranked_commander.length + this.queues.casual_commander.length + this.queues.casual_normal.length,
+                queueSize: this.queues.ranked_war_general.length + this.queues.casual_war_general.length + this.queues.ranked_commander.length + this.queues.casual_commander.length + this.queues.casual_normal.length,
                 queues: {
+                    ranked_war_general: this.queues.ranked_war_general.length,
+                    casual_war_general: this.queues.casual_war_general.length,
                     ranked_commander: this.queues.ranked_commander.length,
                     casual_commander: this.queues.casual_commander.length,
                     casual_normal: this.queues.casual_normal.length,
@@ -2499,7 +2566,7 @@ export class BotBattleLobby {
                 title: body.title,
                 mapName: body.mapName,
                 mapSize: body.mapSize === "default" ? "default" : "large",
-                battleMode: body.battleMode === "commander" ? "commander" : "normal",
+                battleMode: sanitizeBattleMode(body.battleMode, "normal"),
                 factionCount: body.factionCount,
                 maxBotsPerFaction: body.maxBotsPerFaction,
             });
@@ -2908,7 +2975,7 @@ export class BotBattleLobby {
                                 if (!meta.roomCode || !meta.commanderId) return;
                                 const room = this.rooms.get(meta.roomCode);
                                 const cmd = room?.commanders.get(meta.commanderId);
-                                if (!room || !cmd || !room.match || room.battleMode !== "commander") return;
+                                if (!room || !cmd || !room.match || !isTacticalMode(room.battleMode)) return;
                                 await this._apiServer.commanderAction({
                                     gameId: room.match.gameId,
                                     action: "deploy",
@@ -2925,7 +2992,7 @@ export class BotBattleLobby {
                                 if (!meta.roomCode || !meta.commanderId) return;
                                 const room = this.rooms.get(meta.roomCode);
                                 const cmd = room?.commanders.get(meta.commanderId);
-                                if (!room || !cmd || !room.match || room.battleMode !== "commander") return;
+                                if (!room || !cmd || !room.match || !isTacticalMode(room.battleMode)) return;
                                 await this._apiServer.commanderAction({
                                     gameId: room.match.gameId,
                                     action: "deploy_ready",
@@ -2940,7 +3007,7 @@ export class BotBattleLobby {
                                 if (!meta.roomCode || !meta.commanderId) return;
                                 const room = this.rooms.get(meta.roomCode);
                                 const cmd = room?.commanders.get(meta.commanderId);
-                                if (!room || !cmd || !room.match || room.battleMode !== "commander") return;
+                                if (!room || !cmd || !room.match || !isTacticalMode(room.battleMode)) return;
                                 const unitOrders = Array.isArray(msg.unitOrders) ? msg.unitOrders : undefined;
                                 const botUnitIds = Array.isArray(msg.botUnitIds) ? msg.botUnitIds : [];
                                 await this._apiServer.commanderAction({
@@ -2965,7 +3032,7 @@ export class BotBattleLobby {
                                 if (!meta.roomCode || !meta.commanderId) return;
                                 const room = this.rooms.get(meta.roomCode);
                                 const cmd = room?.commanders.get(meta.commanderId);
-                                if (!room || !cmd || room.battleMode !== "commander") return;
+                                if (!room || !cmd || !isTacticalMode(room.battleMode)) return;
                                 const kind = ["attack", "danger", "rally", "scout"].includes(msg.kind) ? msg.kind : "rally";
                                 const x = Number(msg.x);
                                 const y = Number(msg.y);

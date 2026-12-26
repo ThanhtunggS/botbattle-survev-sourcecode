@@ -285,6 +285,7 @@ export function applyCommanderActionToGame(game: Game, msg: CommanderActionPriva
         }
 
         // 4. Force game.started so checkGameOver declares the winner immediately even during deployment
+        if (!game.endReason) game.endReason = "surrender";
         game.started = true;
         game.checkGameOver();
         if (game.over && game.isCommanderMode) {
@@ -310,7 +311,7 @@ export function applyCommanderActionToGame(game: Game, msg: CommanderActionPriva
     if (msg.action === "deploy") {
         if (game.commanderPhase !== "deployment") return;
         const owned = game.playerBarn.players.filter(
-            (p) => !p.dead && p.commanderId === msg.commanderId && (!msg.factionId || p.teamId === msg.factionId),
+            (p) => !p.dead && !p.isWarGeneral && p.commanderId === msg.commanderId && (!msg.factionId || p.teamId === msg.factionId),
         );
         if (owned.length === 0) return;
 
@@ -378,7 +379,7 @@ export function applyCommanderActionToGame(game: Game, msg: CommanderActionPriva
         if (Array.isArray(msg.unitOrders) && msg.unitOrders.length > 0) {
             const byUnit = new Map<string, (typeof game.playerBarn.players)[number]>();
             for (const p of game.playerBarn.players) {
-                if (!p.dead && p.commanderId === msg.commanderId && p.botUnitId) {
+                if (!p.dead && !p.isWarGeneral && p.commanderId === msg.commanderId && p.botUnitId) {
                     byUnit.set(p.botUnitId, p);
                 }
             }
@@ -410,7 +411,7 @@ export function applyCommanderActionToGame(game: Game, msg: CommanderActionPriva
         const ids = Array.isArray(msg.botUnitIds) ? new Set(msg.botUnitIds) : null;
         if (!ids || ids.size === 0) return;
         for (const p of game.playerBarn.players) {
-            if (p.dead || p.commanderId !== msg.commanderId) continue;
+            if (p.dead || p.isWarGeneral || p.commanderId !== msg.commanderId) continue;
             if (!p.botUnitId || !ids.has(p.botUnitId)) continue;
             if (msg.order.stance === "free") {
                 p.commanderOrder = null;
@@ -477,6 +478,9 @@ export function isEnemyVisibleToFaction(
 export interface FactionCommanderView {
     type: "commander_view";
     observerOnly?: boolean;
+    isWarGeneralMode?: boolean;
+    endReason?: string;
+    fallenGeneralFactionId?: number;
     roomCode: string;
     gameId: string;
     phase: CommanderGameState["phase"];
@@ -498,6 +502,7 @@ export interface FactionCommanderView {
         name: string;
         botLabel?: string;
         botUnitId?: string;
+        isWarGeneral?: boolean;
         commanderId?: string;
         commanderName?: string;
         pos: { x: number; y: number };
@@ -517,6 +522,7 @@ export interface FactionCommanderView {
         teamId: number;
         name: string;
         botLabel?: string;
+        isWarGeneral?: boolean;
         pos: { x: number; y: number };
         dir?: { x: number; y: number };
         health: number;
@@ -554,6 +560,7 @@ export function buildFactionCommanderView(
         name: p.name,
         botLabel: p.botLabel,
         botUnitId: p.botUnitId,
+        isWarGeneral: Boolean(p.isWarGeneral),
         commanderId: p.commanderId,
         commanderName: p.commanderName,
         pos: p.pos,
@@ -589,6 +596,7 @@ export function buildFactionCommanderView(
             teamId: e.teamId,
             name: e.name,
             botLabel: e.botLabel,
+            isWarGeneral: Boolean(e.isWarGeneral),
             pos: e.pos,
             dir: e.dir,
             health: e.health,
@@ -609,6 +617,9 @@ export function buildFactionCommanderView(
 
     const view: FactionCommanderView = {
         type: "commander_view",
+        isWarGeneralMode: gameData.battleMode === "war_general",
+        endReason: gameData.endReason || "",
+        fallenGeneralFactionId: Number(gameData.fallenGeneralFactionId || 0),
         roomCode,
         gameId: String(gameData.gameId || gameData.id || ""),
         phase: cs?.phase || "combat",
@@ -661,6 +672,7 @@ export function buildObserverBattleView(
             name: p.name,
             botLabel: p.botLabel,
             botUnitId: p.botUnitId,
+            isWarGeneral: Boolean(p.isWarGeneral),
             commanderId: p.commanderId,
             commanderName: p.commanderName,
             pos: p.pos,

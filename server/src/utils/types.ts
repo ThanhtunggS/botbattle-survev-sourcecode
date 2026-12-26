@@ -34,7 +34,7 @@ export interface BotBattleFactionMeta {
     color: string;
 }
 
-export type BotBattleMode = "commander" | "normal" | "custom";
+export type BotBattleMode = "war_general" | "commander" | "normal" | "custom";
 export type BotBattleMapSize = "default" | "large";
 
 export interface BotBattleGameConfig {
@@ -42,6 +42,7 @@ export interface BotBattleGameConfig {
     readonly roomCode: string;
     readonly factionCount: number;
     readonly maxBotsPerFaction: number;
+    readonly generalCount?: number;
     readonly matchType?: "ranked" | "casual" | "custom";
     readonly battleMode?: BotBattleMode;
     readonly mapSize?: BotBattleMapSize;
@@ -67,7 +68,8 @@ export const zFindGamePrivateBody = z.object({
             ip: z.string(),
             loadout: loadoutSchema.optional(),
             quests: z.array(z.string()).optional(),
-            botRole: z.enum(["rl", "norl"]).optional(),
+            botRole: z.enum(["rl", "norl", "human"]).optional(),
+            isWarGeneral: z.boolean().optional(),
             factionId: z.number().int().min(1).max(5).optional(),
             commanderId: z.string().max(64).optional(),
             commanderName: z.string().max(32).optional(),
@@ -83,8 +85,9 @@ export const zCreateBotBattleGameBody = z.object({
     mapName: z.string().default("main"),
     factionCount: z.number().int().min(2).max(5),
     maxBotsPerFaction: z.number().int().min(1).max(60),
+    generalCount: z.number().int().min(0).max(10).optional(),
     matchType: z.enum(["ranked", "casual", "custom"]).optional(),
-    battleMode: z.enum(["commander", "normal", "custom"]).optional(),
+    battleMode: z.enum(["war_general", "commander", "normal", "custom"]).optional(),
     mapSize: z.enum(["default", "large"]).optional(),
     factions: z.array(
         z.object({
@@ -103,7 +106,8 @@ export const zCreateBotBattleGameBody = z.object({
             commanderName: z.string().max(32).default(""),
             botUnitId: z.string().max(80).optional(),
             botLabel: z.string().max(32).default(""),
-            botRole: z.enum(["rl", "norl"]).default("rl"),
+            botRole: z.enum(["rl", "norl", "human"]).default("rl"),
+            isWarGeneral: z.boolean().optional(),
         }),
     ),
 });

@@ -1,7 +1,8 @@
 import type { MapDefKey } from "../../../shared/defs/mapDefs.ts";
-import { TeamMode } from "../../../shared/gameConfig.ts";
+import { GameConfig, TeamMode } from "../../../shared/gameConfig.ts";
 import type { Loadout } from "../../../shared/utils/loadout.ts";
 import { math } from "../../../shared/utils/math.ts";
+import { v2 } from "../../../shared/utils/v2.ts";
 import { Config } from "../config.ts";
 import { ServerLogger } from "../utils/logger.ts";
 import { type BotBattleGameConfig, type CommanderActionPrivateBody, type FindGamePrivateBody, type ServerGameConfig } from "../utils/types.ts";
@@ -13,6 +14,7 @@ import {
     computeDeploymentZones,
     computePresetFormationPositions,
     findSafeDeployPos,
+    getZoneCenterAndSpan,
 } from "./commanderEngine.ts";
 import { GameModeManager } from "./gameModeManager.ts";
 import { Grid } from "./grid.ts";
@@ -38,7 +40,8 @@ export interface JoinTokenData {
     findGameIp: string;
     loadout?: Loadout;
     quests?: string[];
-    botRole?: "rl" | "norl";
+    botRole?: "rl" | "norl" | "human";
+    isWarGeneral?: boolean;
     factionId?: number;
     commanderId?: string;
     commanderName?: string;
@@ -87,10 +90,14 @@ export class Game {
 
     // Commander Mode (2-minute deployment phase + server-authoritative Fog of War + RTS orders)
     isCommanderMode = false;
+    isWarGeneralMode = false;
     commanderPhase: "deployment" | "combat" | "finished" = "combat";
     deployTimeLeft = 0;
     commanderReadySet = new Set<string>();
     deploymentZones: DeploymentZoneData[] = [];
+    hadWarGeneralsByTeam = new Set<number>();
+    endReason: "" | "general_fallen" | "eliminated" | "surrender" = "";
+    fallenGeneralFactionId = 0;
     private _commanderDeployCursor = new Map<string, number>();
     private _commanderAirdropsDropped = 0;
 
@@ -192,8 +199,9 @@ export class Game {
 
         this.map.init();
 
-        if (this.botBattle?.battleMode === "commander") {
+        if (this.botBattle?.battleMode === "commander" || this.botBattle?.battleMode === "war_general") {
             this.isCommanderMode = true;
+            this.isWarGeneralMode = this.botBattle.battleMode === "war_general";
             this.commanderPhase = "deployment";
             this.deployTimeLeft = COMMANDER_DEPLOY_DURATION_SEC;
             this.deploymentZones = computeDeploymentZones(this.map, this.botBattle.factionCount);
@@ -435,7 +443,11 @@ export class Game {
 
     get maxAllowedPlayers(): number {
         if (this.botBattle) {
-            return Math.min(120, this.botBattle.factionCount * this.botBattle.maxBotsPerFaction);
+            const botCap = Math.min(120, this.botBattle.factionCount * this.botBattle.maxBotsPerFaction);
+            const genCap = this.botBattle.battleMode === "war_general"
+                ? Math.min(10, Math.max(this.botBattle.factionCount, this.botBattle.generalCount ?? 10))
+                : 0;
+            return botCap + genCap;
         }
         return this.map.mapDef.gameMode.maxPlayers;
     }
@@ -644,6 +656,7 @@ export class Game {
                     loadout: token.loadout,
                     quests: token.quests,
                     botRole: token.botRole,
+                    isWarGeneral: Boolean(token.isWarGeneral),
                     factionId: token.factionId,
                     commanderId: token.commanderId,
                     commanderName: token.commanderName,
@@ -662,15 +675,66 @@ export class Game {
         });
     }
 
-    getInitialCommanderDeployPos(factionId: number, commanderId: string) {
+    getInitialCommanderDeployPos(factionId: number, commanderId: string, isGeneral = false) {
         const zone = this.deploymentZones.find((z) => z.factionId === factionId) || this.deploymentZones[0];
         if (!zone) return this.map.getSpawnPos();
+        if (isGeneral) {
+            const { center } = getZoneCenterAndSpan(zone);
+            return findSafeDeployPos(this, center, zone);
+        }
         const key = `${factionId}_${commanderId}`;
         const idx = this._commanderDeployCursor.get(key) ?? 0;
         this._commanderDeployCursor.set(key, idx + 1);
         const slots = computePresetFormationPositions(zone, 60, "arc");
         const target = slots[idx % slots.length] || this.map.center;
         return findSafeDeployPos(this, target, zone);
+    }
+
+    onWarGeneralKilled(killedGeneral: { teamId: number; __id: number }) {
+        if (!this.isWarGeneralMode || this.over) return;
+        const teamId = killedGeneral.teamId;
+        if (!teamId) return;
+
+        // Check if any living (including downed-not-dead) General remains on this faction
+        const aliveGenerals = this.playerBarn.players.filter(
+            (p) => p.teamId === teamId && p.isWarGeneral && !p.dead && p.__id !== killedGeneral.__id,
+        );
+        if (aliveGenerals.length > 0) return;
+
+        // Also check if another General of this same faction is still connecting early
+        if (this.startedTime < 30) {
+            const now = Date.now();
+            for (const tok of this.joinTokens.values()) {
+                if (tok.type === "join" && tok.expiresAt > now && tok.data.factionId === teamId && tok.data.isWarGeneral) {
+                    return;
+                }
+            }
+        }
+
+        // All Generals of this faction have fallen -> instant faction defeat (Regicide)!
+        this.endReason = "general_fallen";
+        this.fallenGeneralFactionId = teamId;
+
+        for (const [tokKey, tok] of [...this.joinTokens.entries()]) {
+            if (tok.type === "join" && tok.data.factionId === teamId) {
+                this.joinTokens.delete(tokKey);
+            }
+        }
+        for (const p of [...this.playerBarn.players]) {
+            if (p.teamId !== teamId || p.dead || p.__id === killedGeneral.__id) continue;
+            p.downed = false;
+            p.kill({
+                damageType: GameConfig.DamageType.Gas,
+                dir: v2.create(1, 0),
+            });
+        }
+
+        this.started = true;
+        this.checkGameOver();
+        if (this.over) {
+            this.commanderPhase = "finished";
+        }
+        this.updateData();
     }
 
     applyCommanderAction(msg: CommanderActionPrivateBody) {

@@ -156,7 +156,7 @@ export class PlayerBarn {
         let pos: Vec2;
         let layer: number;
         if (this.game.isCommanderMode && this.game.commanderPhase === "deployment" && team) {
-            pos = this.game.getInitialCommanderDeployPos(team.id, joinData.commanderId ?? "");
+            pos = this.game.getInitialCommanderDeployPos(team.id, joinData.commanderId ?? "", Boolean(joinData.isWarGeneral));
             if (group && !group.spawnPosition) {
                 group.spawnPosition = v2.copy(pos);
             }
@@ -202,10 +202,11 @@ export class PlayerBarn {
             joinMsg.isMobile,
             joinData.quests,
         );
-        player.botRole = joinData.botRole ?? (joinMsg.bot ? "norl" : "human");
+        player.isWarGeneral = Boolean(joinData.isWarGeneral);
+        player.botRole = player.isWarGeneral ? "human" : (joinData.botRole ?? (joinMsg.bot ? "norl" : "human"));
         player.commanderId = joinData.commanderId ?? "";
         player.commanderName = joinData.commanderName ?? "";
-        player.botUnitId = joinData.botUnitId ?? "";
+        player.botUnitId = player.isWarGeneral ? "" : (joinData.botUnitId ?? "");
         player.botLabel = joinData.botLabel ?? "";
         if (player.botRole === "rl") {
             this.game.hadRlBot = true;
@@ -216,6 +217,10 @@ export class PlayerBarn {
             joinData.loadout ? joinData.loadout : joinMsg.loadout,
             !joinData.loadout,
         );
+        if (player.isWarGeneral) {
+            player.applyWarGeneralLoadout();
+            this.game.hadWarGeneralsByTeam.add(player.teamId);
+        }
         this.game.botManager.onHumanPlayerJoined();
 
         return player;
@@ -420,6 +425,9 @@ export class PlayerBarn {
 
         player.obstacleOutfit?.destroy();
 
+        if (player.isWarGeneral && this.game.started && !this.game.over) {
+            this.game.onWarGeneralKilled(player);
+        }
         this.game.checkGameOver();
         this.game.updateData();
     }
@@ -1410,6 +1418,7 @@ export class Player extends BaseGameObject {
      */
     matchDataId: number;
     botRole: "rl" | "norl" | "human" = "human";
+    isWarGeneral = false;
     commanderId = "";
     commanderName = "";
     botUnitId = "";
@@ -3161,6 +3170,11 @@ export class Player extends BaseGameObject {
             }
         }
 
+        // Check for War General Regicide (after natural loot drops above!)
+        if (this.isWarGeneral) {
+            this.game.onWarGeneralKilled(this);
+        }
+
         // Check for game over
         this.game.checkGameOver();
 
@@ -4437,6 +4451,35 @@ export class Player extends BaseGameObject {
                 break;
             }
         }
+    }
+
+    applyWarGeneralLoadout() {
+        this.backpack = "backpack03";
+        this.chest = "chest03";
+        this.helmet = "helmet03";
+
+        const svDef = GameObjectDefs.typeToDef("sv98", "gun") as GunDef;
+        this.weaponManager.setWeapon(GameConfig.WeaponSlot.Primary, "sv98", svDef.maxClip);
+        this.weaponManager.setWeapon(GameConfig.WeaponSlot.Secondary, "sv98", svDef.maxClip);
+        this.weaponManager.setCurWeapIndex(GameConfig.WeaponSlot.Primary);
+
+        this.invManager.set("2xscope", 1);
+        this.invManager.set("4xscope", 1);
+        this.invManager.set("8xscope", 1);
+        this.scope = "8xscope";
+        this.zoom = this.scopeZoomRadius["8xscope"] ?? this.scopeZoomRadius["1xscope"];
+        this.zoomDirty = true;
+
+        for (const item of ["762mm", "bandage", "healthkit", "soda", "painkiller"] as const) {
+            this.invManager.set(item, this.invManager.getMaxCapacity(item));
+        }
+        this.invManager.set("frag", Math.min(3, this.invManager.getMaxCapacity("frag")));
+        this.invManager.set("smoke", Math.min(2, this.invManager.getMaxCapacity("smoke")));
+        this.weaponManager.showNextThrowable();
+
+        this.weapsDirty = true;
+        this.inventoryDirty = true;
+        this.setDirty();
     }
 
     setLoadout(loadout: net.JoinMsg["loadout"], useDefaultUnlocks?: boolean) {

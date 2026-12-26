@@ -217,7 +217,11 @@ export class GameProcess {
         this.state = ProcState.CreatingGame;
 
         if (config.botBattle?.enabled) {
-            this.avaliableSlots = Math.min(120, config.botBattle.factionCount * config.botBattle.maxBotsPerFaction);
+            const botCap = Math.min(120, config.botBattle.factionCount * config.botBattle.maxBotsPerFaction);
+            const genCap = config.botBattle.battleMode === "war_general"
+                ? Math.min(10, Math.max(config.botBattle.factionCount, config.botBattle.generalCount ?? 10))
+                : 0;
+            this.avaliableSlots = botCap + genCap;
         } else {
             const mapDef = MapDefs[this.gameData.mapName as MapDefKey];
             this.avaliableSlots = mapDef.gameMode.maxPlayers;
@@ -681,6 +685,7 @@ export class GameProcessManager {
                 roomCode: body.roomCode,
                 factionCount: body.factionCount,
                 maxBotsPerFaction: body.maxBotsPerFaction,
+                generalCount: body.generalCount,
                 matchType: body.matchType,
                 battleMode: body.battleMode,
                 mapSize: body.mapSize,
@@ -694,6 +699,7 @@ export class GameProcessManager {
             userId: p.userId ?? null,
             ip: p.ip || "127.0.0.1",
             botRole: p.botRole ?? "rl",
+            isWarGeneral: Boolean(p.isWarGeneral),
             factionId: p.factionId,
             commanderId: p.commanderId,
             commanderName: p.commanderName,
@@ -779,6 +785,8 @@ export class GameProcessManager {
                     mapLayout: proc.mapLayout ?? null,
                     over: g.over ?? false,
                     winningTeamId: g.winningTeamId ?? 0,
+                    endReason: g.endReason ?? "",
+                    fallenGeneralFactionId: g.fallenGeneralFactionId ?? 0,
                     botBattleRoomCode: g.botBattleRoomCode ?? null,
                     battleMode: g.battleMode ?? null,
                     commanderState: g.commanderState ?? null,

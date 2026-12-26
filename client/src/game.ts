@@ -25,7 +25,7 @@ import { EmoteBarn } from "./emote.ts";
 import { errorLogManager } from "./errorLogs.ts";
 import { Gas } from "./gas.ts";
 import { helpers } from "./helpers.ts";
-import { type InputHandler, Key } from "./input.ts";
+import { type InputHandler, InputType, InputValue, Key, MouseButton } from "./input.ts";
 import type { InputBinds, InputBindUi } from "./inputBinds.ts";
 import type { SoundHandle } from "./lib/createJS.ts";
 import { Map } from "./map.ts";
@@ -448,9 +448,53 @@ export class Game {
         );
         const cmdWin = window as unknown as {
             __cmdEmbed?: boolean;
+            __warGeneralEmbed?: boolean;
             __cmdVisible?: boolean;
             __cmdLastCam?: { x: number; y: number; z: number; pid: number; ts: number };
+            __warGenCustomBinds?: {
+                CommandMenu?: { type: number; code: number } | null;
+                TacticalMap?: { type: number; code: number } | null;
+            };
+            __warGenRadialOpen?: boolean;
         };
+        if (window !== window.parent && cmdWin.__warGeneralEmbed === true && cmdWin.__cmdVisible !== false) {
+            const kb = cmdWin.__warGenCustomBinds || {};
+            const tacBind = kb.TacticalMap && kb.TacticalMap.type > 0
+                ? new InputValue(kb.TacticalMap.type as InputType, Number(kb.TacticalMap.code))
+                : new InputValue(InputType.Key, Key.G);
+            if (this.m_input.isInputValuePressed(tacBind)) {
+                window.parent.postMessage({ type: "cmd_toggle_tactical_map" }, "*");
+            }
+            const cmdBind = kb.CommandMenu && kb.CommandMenu.type > 0
+                ? new InputValue(kb.CommandMenu.type as InputType, Number(kb.CommandMenu.code))
+                : new InputValue(InputType.MouseButton, MouseButton.Right);
+            if (!cmdWin.__warGenRadialOpen && this.m_input.isInputValuePressed(cmdBind)) {
+                cmdWin.__warGenRadialOpen = true;
+                const wp = this.m_camera.m_screenToPoint(this.m_input.mousePos);
+                window.parent.postMessage({
+                    type: "cmd_radial_open",
+                    screenX: this.m_input.mousePos.x,
+                    screenY: this.m_input.mousePos.y,
+                    worldX: Math.round(wp.x * 10) / 10,
+                    worldY: Math.round(wp.y * 10) / 10,
+                }, "*");
+            } else if (cmdWin.__warGenRadialOpen) {
+                if (this.m_input.isInputValueReleased(cmdBind) || !this.m_input.isInputValueDown(cmdBind)) {
+                    cmdWin.__warGenRadialOpen = false;
+                    window.parent.postMessage({
+                        type: "cmd_radial_release",
+                        screenX: this.m_input.mousePos.x,
+                        screenY: this.m_input.mousePos.y,
+                    }, "*");
+                } else {
+                    window.parent.postMessage({
+                        type: "cmd_radial_move",
+                        screenX: this.m_input.mousePos.x,
+                        screenY: this.m_input.mousePos.y,
+                    }, "*");
+                }
+            }
+        }
         if (window !== window.parent && cmdWin.__cmdEmbed === true && cmdWin.__cmdVisible !== false) {
             const nowMs = performance.now();
             const lc = cmdWin.__cmdLastCam;
@@ -483,10 +527,13 @@ export class Game {
         if (this.m_input.keyPressed(Key.Escape)) {
             this.m_uiManager.toggleEscMenu();
         }
-        // Large Map
+        // Large Map (in War General embed, Tactical RTS map replaces Survev's native big map)
         if (
-            this.m_inputBinds.isBindPressed(Input.ToggleMap)
-            || (this.m_input.keyPressed(Key.G) && !this.m_inputBinds.isKeyBound(Key.G))
+            !cmdWin.__warGeneralEmbed
+            && (
+                this.m_inputBinds.isBindPressed(Input.ToggleMap)
+                || (this.m_input.keyPressed(Key.G) && !this.m_inputBinds.isKeyBound(Key.G))
+            )
         ) {
             this.m_uiManager.displayMapLarge(false);
         }

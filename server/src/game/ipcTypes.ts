@@ -28,6 +28,7 @@ export interface LivePlayerData {
     commanderName?: string;
     botUnitId?: string;
     botLabel?: string;
+    isWarGeneral?: boolean;
     scope?: string;
     zoom?: number;
     visionRad?: number;
@@ -71,6 +72,8 @@ export interface LiveFactionStats {
     dead: number;
     total: number;
     kills: number;
+    generalsAlive?: number;
+    generalsTotal?: number;
 }
 
 export interface LiveMapLayout {
@@ -122,8 +125,10 @@ export interface GameData {
     mapLayout?: LiveMapLayout;
     over?: boolean;
     winningTeamId?: number;
+    endReason?: string;
+    fallenGeneralFactionId?: number;
     botBattleRoomCode?: string;
-    battleMode?: "commander" | "normal" | "custom";
+    battleMode?: "war_general" | "commander" | "normal" | "custom";
     commanderState?: CommanderGameState;
     factionStats?: LiveFactionStats[];
     smokes?: Array<{ pos: { x: number; y: number }; rad: number; layer: number }>;

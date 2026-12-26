@@ -1,6 +1,6 @@
 import $ from "jquery";
 import * as PIXI from "pixi.js-legacy";
-import { GameConfig } from "../../shared/gameConfig.ts";
+import { GameConfig, Input as GameInput } from "../../shared/gameConfig.ts";
 import * as net from "../../shared/net/net.ts";
 import { SpectateAction } from "../../shared/net/spectateMsg.ts";
 import type {
@@ -20,7 +20,7 @@ import { device } from "./device.ts";
 import { errorLogManager } from "./errorLogs.ts";
 import { Game } from "./game.ts";
 import { helpers } from "./helpers.ts";
-import { InputHandler } from "./input.ts";
+import { InputHandler, InputType, InputValue, MouseButton } from "./input.ts";
 import { InputBinds, InputBindUi } from "./inputBinds.ts";
 import { PingTest } from "./pingTest.ts";
 import { proxy } from "./proxy.ts";
@@ -863,30 +863,70 @@ export class Application {
 
     setupCommanderEmbedIfRequested() {
         const params = new URLSearchParams(window.location.search);
-        if (params.get("embed") !== "commander") return;
+        const embedMode = params.get("embed");
+        if (embedMode !== "commander" && embedMode !== "war_general") return;
+        const isWarGen = embedMode === "war_general";
         this.isCommanderEmbed = true;
-        (window as unknown as { __cmdEmbed?: boolean; __cmdVisible?: boolean }).__cmdEmbed = true;
-        (window as unknown as { __cmdVisible?: boolean }).__cmdVisible = true;
+        const cmdWin = window as unknown as {
+            __cmdEmbed?: boolean;
+            __warGeneralEmbed?: boolean;
+            __cmdVisible?: boolean;
+            __warGenCustomBinds?: Record<string, { type: number; code: number } | null>;
+        };
+        cmdWin.__cmdEmbed = true;
+        cmdWin.__warGeneralEmbed = isWarGen;
+        cmdWin.__cmdVisible = true;
+
+        const nameParam = params.get("name");
+        if (nameParam) {
+            this.config.set("playerName", nameParam.slice(0, 24));
+        }
+
+        if (isWarGen) {
+            // In War General mode, Right-Click opens Tactical Command Radial Menu (never browser context menu)
+            window.addEventListener("contextmenu", (e) => e.preventDefault());
+            // Default EmoteMenu off Right-Click immediately so right-click never triggers Survev's emote wheel
+            if (this.inputBinds) {
+                const emBind = this.inputBinds.getBind(GameInput.EmoteMenu);
+                if (emBind && emBind.type === InputType.MouseButton && emBind.code === MouseButton.Right) {
+                    this.inputBinds.setBind(GameInput.EmoteMenu, new InputValue(InputType.Key, 67 /* C */));
+                }
+            }
+        }
 
         if (!document.getElementById("cmd-embed-style")) {
             const style = document.createElement("style");
             style.id = "cmd-embed-style";
-            style.textContent = `
-                html, body { background: #08121e !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
-                #start-menu-wrapper, #start-main, #start-bottom-left, #start-bottom-middle, #start-bottom-right,
-                #start-top-left, #start-top-right, #ui-spectate-options-wrapper, #ui-top-left, #ui-top-center-wrapper,
-                #ui-top-right, #ui-bottom-center-0, #ui-bottom-center-left, #ui-bottom-center-right, #ui-bottom-right,
-                #ui-kill-leader-wrapper, #ui-killfeed-wrapper, #ui-game-menu, #ui-stats, #ui-ai-spectate-hud,
-                #ai-spectate-canvas, #ui-map-wrapper, #ui-big-map-wrapper, #ui-spectate-stats, #ui-team-indicators,
-                #modal-notification, #modal-refresh, #modal-ip-banned, #ui-server-perf-panel, #ui-leaderboard-wrapper,
-                #ui-role-menu-wrapper, #ui-perk-menu-wrapper, #ui-kill-leader-msg-wrapper, #game-touch-area {
-                    display: none !important;
-                    visibility: hidden !important;
-                    pointer-events: none !important;
-                }
-                #game-area-wrapper { display: block !important; width: 100vw !important; height: 100vh !important; }
-                #cvs { display: block !important; width: 100vw !important; height: 100vh !important; }
-            `;
+            style.textContent = isWarGen
+                ? `
+                    html, body { background: #08121e !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
+                    #start-menu-wrapper, #start-main, #start-bottom-left, #start-bottom-middle, #start-bottom-right,
+                    #start-top-left, #start-top-right, #ui-stats, #ui-big-map-wrapper, #ui-game-menu,
+                    #ui-server-perf-panel, #modal-notification, #modal-refresh, #modal-ip-banned,
+                    #ui-emotes, #ui-team-pings, #ui-ai-spectate-hud, #ai-spectate-canvas {
+                        display: none !important;
+                        visibility: hidden !important;
+                        pointer-events: none !important;
+                    }
+                    #game-area-wrapper { display: block !important; width: 100vw !important; height: 100vh !important; }
+                    #cvs { display: block !important; width: 100vw !important; height: 100vh !important; }
+                `
+                : `
+                    html, body { background: #08121e !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
+                    #start-menu-wrapper, #start-main, #start-bottom-left, #start-bottom-middle, #start-bottom-right,
+                    #start-top-left, #start-top-right, #ui-spectate-options-wrapper, #ui-top-left, #ui-top-center-wrapper,
+                    #ui-top-right, #ui-bottom-center-0, #ui-bottom-center-left, #ui-bottom-center-right, #ui-bottom-right,
+                    #ui-kill-leader-wrapper, #ui-killfeed-wrapper, #ui-game-menu, #ui-stats, #ui-ai-spectate-hud,
+                    #ai-spectate-canvas, #ui-map-wrapper, #ui-big-map-wrapper, #ui-spectate-stats, #ui-team-indicators,
+                    #modal-notification, #modal-refresh, #modal-ip-banned, #ui-server-perf-panel, #ui-leaderboard-wrapper,
+                    #ui-role-menu-wrapper, #ui-perk-menu-wrapper, #ui-kill-leader-msg-wrapper, #game-touch-area {
+                        display: none !important;
+                        visibility: hidden !important;
+                        pointer-events: none !important;
+                    }
+                    #game-area-wrapper { display: block !important; width: 100vw !important; height: 100vh !important; }
+                    #cvs { display: block !important; width: 100vw !important; height: 100vh !important; }
+                `;
             document.head.appendChild(style);
         }
 
@@ -909,7 +949,56 @@ export class Application {
                     const vol = msg.muted ? 0 : Math.max(0, Math.min(1, Number(msg.volume ?? 0.5)));
                     this.audioManager.setMasterVolume(vol);
                 } else if (msg.type === "cmd_set_visible") {
-                    (window as unknown as { __cmdVisible?: boolean }).__cmdVisible = Boolean(msg.visible);
+                    cmdWin.__cmdVisible = Boolean(msg.visible);
+                } else if (msg.type === "cmd_focus_game") {
+                    window.focus();
+                } else if (msg.type === "cmd_apply_keybinds" && msg.keybinds && typeof msg.keybinds === "object") {
+                    const kb = msg.keybinds as Record<string, { type: number; code: number } | null>;
+                    cmdWin.__warGenCustomBinds = kb;
+                    if (this.inputBinds) {
+                        const mapKeys: Array<[string, GameInput]> = [
+                            ["MoveUp", GameInput.MoveUp],
+                            ["MoveDown", GameInput.MoveDown],
+                            ["MoveLeft", GameInput.MoveLeft],
+                            ["MoveRight", GameInput.MoveRight],
+                            ["Fire", GameInput.Fire],
+                            ["Reload", GameInput.Reload],
+                            ["Interact", GameInput.Interact],
+                            ["Cancel", GameInput.Cancel],
+                            ["EquipPrimary", GameInput.EquipPrimary],
+                            ["EquipSecondary", GameInput.EquipSecondary],
+                            ["EquipMelee", GameInput.EquipMelee],
+                            ["EquipThrowable", GameInput.EquipThrowable],
+                            ["EquipLastWeap", GameInput.EquipLastWeap],
+                            ["StowWeapons", GameInput.StowWeapons],
+                            ["SwapWeapSlots", GameInput.SwapWeapSlots],
+                            ["EquipNextWeap", GameInput.EquipNextWeap],
+                            ["EquipPrevWeap", GameInput.EquipPrevWeap],
+                            ["UseBandage", GameInput.UseBandage],
+                            ["UseHealthKit", GameInput.UseHealthKit],
+                            ["UseSoda", GameInput.UseSoda],
+                            ["UsePainkiller", GameInput.UsePainkiller],
+                            ["EmoteMenu", GameInput.EmoteMenu],
+                        ];
+                        for (const [kName, gInput] of mapKeys) {
+                            if (!(kName in kb)) continue;
+                            const val = kb[kName];
+                            if (val && val.type > 0) {
+                                this.inputBinds.setBind(gInput, new InputValue(val.type as InputType, Number(val.code)));
+                            } else {
+                                this.inputBinds.setBind(gInput, null);
+                            }
+                        }
+                        // Ensure CommandMenu bind never accidentally fires EmoteMenu in War General
+                        if (isWarGen && kb.CommandMenu && kb.CommandMenu.type > 0) {
+                            const cm = kb.CommandMenu;
+                            const em = this.inputBinds.getBind(GameInput.EmoteMenu);
+                            if (em && em.type === cm.type && em.code === Number(cm.code)) {
+                                this.inputBinds.setBind(GameInput.EmoteMenu, null);
+                            }
+                        }
+                        this.inputBinds.saveBinds();
+                    }
                 } else if (msg.type === "cmd_ping_bridge") {
                     if (window !== window.parent) {
                         window.parent.postMessage({ type: "cmd_bridge_ready" }, "*");

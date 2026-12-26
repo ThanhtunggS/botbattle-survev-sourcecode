@@ -848,7 +848,20 @@ export class EmoteBarn {
         if (inputBinds.isBindReleased(Input.TeamPingSingle) && this.pingMouseTriggered) {
             this.triggerPing();
         }
-        if (inputBinds.isBindPressed(Input.EmoteMenu)) {
+        const warGenWin = window as unknown as {
+            __warGeneralEmbed?: boolean;
+            __warGenCustomBinds?: { CommandMenu?: { type: number; code: number } | null };
+        };
+        const emBind = inputBinds.getBind(Input.EmoteMenu);
+        const cmdMenuBind = warGenWin.__warGenCustomBinds?.CommandMenu ?? { type: 2, code: 2 };
+        const emoteBlockedByWarGen = Boolean(
+            warGenWin.__warGeneralEmbed
+            && cmdMenuBind
+            && emBind
+            && emBind.type === cmdMenuBind.type
+            && emBind.code === Number(cmdMenuBind.code),
+        );
+        if (!emoteBlockedByWarGen && inputBinds.isBindPressed(Input.EmoteMenu)) {
             if (
                 !this.pingMouseTriggered
                 && !this.emoteMouseTriggered
