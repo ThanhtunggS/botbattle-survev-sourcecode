@@ -463,8 +463,8 @@ export class Game {
             const kb = cmdWin.__warGenCustomBinds || {};
             const cancelOrdBind = kb.CancelOrders && kb.CancelOrders.type > 0
                 ? new InputValue(kb.CancelOrders.type as InputType, Number(kb.CancelOrders.code))
-                : new InputValue(InputType.Key, Key.Z);
-            if (this.m_input.isInputValuePressed(cancelOrdBind)) {
+                : (kb.CancelOrders === null ? null : new InputValue(InputType.Key, Key.Z));
+            if (cancelOrdBind && this.m_input.isInputValuePressed(cancelOrdBind)) {
                 window.parent.postMessage({ type: "cmd_cancel_all_orders" }, "*");
             }
         }

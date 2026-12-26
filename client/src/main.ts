@@ -894,6 +894,23 @@ export class Application {
             }
         }
 
+        // Direct keydown relay for CancelOrders (default Z=90) in BOTH War General play & Commander spectate
+        if (window !== window.parent) {
+            window.addEventListener("keydown", (e) => {
+                if (e.repeat || cmdWin.__cmdVisible === false) return;
+                const tag = (e.target as HTMLElement | null)?.tagName;
+                if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+                const kb = cmdWin.__warGenCustomBinds || {};
+                const cancelBind = kb.CancelOrders;
+                const cancelCode = cancelBind && cancelBind.type === InputType.Key && Number(cancelBind.code) > 0
+                    ? Number(cancelBind.code)
+                    : (cancelBind === null ? 0 : 90);
+                if (cancelCode > 0 && e.keyCode === cancelCode) {
+                    window.parent.postMessage({ type: "cmd_cancel_all_orders" }, "*");
+                }
+            });
+        }
+
         if (!document.getElementById("cmd-embed-style")) {
             const style = document.createElement("style");
             style.id = "cmd-embed-style";
