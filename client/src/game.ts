@@ -454,10 +454,20 @@ export class Game {
             __warGenCustomBinds?: {
                 CommandMenu?: { type: number; code: number } | null;
                 TacticalMap?: { type: number; code: number } | null;
+                CancelOrders?: { type: number; code: number } | null;
             };
             __warGenRadialOpen?: boolean;
             __warGenPreserveKeys?: { keys: number[]; until: number };
         };
+        if (window !== window.parent && cmdWin.__cmdEmbed === true && cmdWin.__cmdVisible !== false) {
+            const kb = cmdWin.__warGenCustomBinds || {};
+            const cancelOrdBind = kb.CancelOrders && kb.CancelOrders.type > 0
+                ? new InputValue(kb.CancelOrders.type as InputType, Number(kb.CancelOrders.code))
+                : new InputValue(InputType.Key, Key.Z);
+            if (this.m_input.isInputValuePressed(cancelOrdBind)) {
+                window.parent.postMessage({ type: "cmd_cancel_all_orders" }, "*");
+            }
+        }
         if (window !== window.parent && cmdWin.__warGeneralEmbed === true && cmdWin.__cmdVisible !== false) {
             const kb = cmdWin.__warGenCustomBinds || {};
             const tacBind = kb.TacticalMap && kb.TacticalMap.type > 0

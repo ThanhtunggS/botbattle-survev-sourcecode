@@ -1197,7 +1197,81 @@ console.log("\n=== TEST 14: War General Mode (Full Lv3 + 2x SV-98 + 8x, Regicide
     assert.equal(wg.winningTeamId, 2);
     assert.equal(wg.endReason, "general_fallen");
     assert.equal(wg.fallenGeneralFactionId, 1);
+    assert.ok(gen2.damageDealt > 0, "Winning General must record damageDealt for post-match stats hub");
+    assert.equal(gen2.kills >= 1, true, "Winning General must record kill credit for post-match stats hub");
 }
 console.log("[PASS] War General Mode (Test 14) verified!");
+
+// 15. Fair Server Referee (NEVER auto-steers bots) & Global CancelAll (Z hotkey)
+console.log("\n=== TEST 15: Fair Server Referee (No Server Auto-Steer) & Global CancelAll ===");
+{
+    const asGame = new Game("referee-test", {
+        mapName: "main",
+        teamMode: TeamMode.Squad,
+        botBattle: {
+            enabled: true,
+            roomCode: "REF001",
+            factionCount: 2,
+            maxBotsPerFaction: 10,
+            battleMode: "war_general",
+        },
+    });
+    asGame.commanderPhase = "combat";
+    asGame.started = true;
+    asGame.startedTime = 10;
+    asGame.timeRunning = 10;
+
+    const at1 = asGame.playerBarn.teams[0];
+    const at2 = asGame.playerBarn.teams[1];
+    const { group: ag1 } = asGame.playerBarn.getGroupAndTeam({ playerCount: 1, groupHashToJoin: "", autoFill: false }, 1)!;
+    const { group: ag2 } = asGame.playerBarn.getGroupAndTeam({ playerCount: 1, groupHashToJoin: "", autoFill: false }, 2)!;
+
+    const botA = asGame.playerBarn.addTestPlayer({ name: "PyBot_1", pos: v2.create(300, 300), group: ag1, team: at1 });
+    botA.commanderId = "cmd_alpha";
+    botA.botUnitId = "u_py_1";
+    botA.moveLeft = true;
+    botA.moveRight = false;
+
+    const botB = asGame.playerBarn.addTestPlayer({ name: "RL5_1", pos: v2.create(300, 340), group: ag1, team: at1 });
+    botB.commanderId = "cmd_alpha";
+    botB.botUnitId = "u_rl5_1";
+
+    const enemyBot = asGame.playerBarn.addTestPlayer({ name: "Enemy_1", pos: v2.create(720, 720), group: ag2, team: at2 });
+    enemyBot.commanderId = "cmd_beta";
+    enemyBot.botUnitId = "u_en_1";
+
+    // Server records commanderOrder for sync/HUD, but NEVER hijacks bot movement inputs!
+    applyCommanderActionToGame(asGame, {
+        gameId: asGame.id,
+        action: "order",
+        commanderId: "cmd_alpha",
+        botUnitIds: ["u_py_1", "u_rl5_1"],
+        order: { orderId: 101, stance: "attack_move", x: 500, y: 300, radius: 10 },
+    });
+    assert.ok(botA.commanderOrder && botB.commanderOrder);
+
+    botA.update(1 / 30);
+    assert.equal(botA.moveLeft, true, "Server must NEVER override bot movement inputs — navigation belongs to the bot");
+    assert.equal(botA.moveRight, false, "Server must NOT auto-steer bots on their behalf");
+
+    // Global CancelAll (Z hotkey) clears ALL orders of cmd_alpha without touching cmd_beta
+    applyCommanderActionToGame(asGame, {
+        gameId: asGame.id,
+        action: "order",
+        commanderId: "cmd_beta",
+        botUnitIds: ["u_en_1"],
+        order: { orderId: 202, stance: "force_march", x: 400, y: 400 },
+    });
+    applyCommanderActionToGame(asGame, {
+        gameId: asGame.id,
+        action: "order",
+        commanderId: "cmd_alpha",
+        cancelAll: true,
+    });
+    assert.equal(botA.commanderOrder, null, "Global cancelAll must clear botA order");
+    assert.equal(botB.commanderOrder, null, "Global cancelAll must clear botB order");
+    assert.ok(enemyBot.commanderOrder !== null, "Global cancelAll must NOT touch another commander's bots");
+}
+console.log("[PASS] Fair Server Referee & Global CancelAll (Test 15) verified!");
 
 process.exit(0);

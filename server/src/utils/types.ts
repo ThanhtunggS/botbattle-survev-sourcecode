@@ -129,6 +129,7 @@ export const zCommanderActionPrivateBody = z.object({
         }),
     ).optional(),
     botUnitIds: z.array(z.string().max(80)).optional(),
+    cancelAll: z.boolean().optional(),
     order: z.object({
         orderId: z.number(),
         stance: z.enum(["attack_move", "force_march", "hold", "free"]),

@@ -13,7 +13,12 @@ import { uwsHelpers } from "../utils/uwsHelpers.ts";
 import type { Client } from "./client.ts";
 import { computePlayerVisionRad } from "./commanderEngine.ts";
 import { Game } from "./game.ts";
-import { type ProcessMsg, ProcessMsgType } from "./ipcTypes.ts";
+import {
+    type MatchCommanderSummary,
+    type MatchSummaryData,
+    type ProcessMsg,
+    ProcessMsgType,
+} from "./ipcTypes.ts";
 import { ClientSocket } from "./socket.ts";
 
 function sendMsg(msg: ProcessMsg) {
@@ -309,10 +314,12 @@ class ServerGame extends Game {
                     let downed = 0;
                     let dead = 0;
                     let kills = 0;
+                    let damageDealt = 0;
                     let generalsAlive = 0;
                     let generalsTotal = 0;
                     for (const p of t.players) {
                         kills += p.kills;
+                        damageDealt += Math.round(p.damageDealt || 0);
                         if (p.isWarGeneral) {
                             generalsTotal++;
                             if (!p.dead) generalsAlive++;
@@ -331,15 +338,116 @@ class ServerGame extends Game {
                         dead,
                         total: t.players.length,
                         kills,
+                        damageDealt,
                         generalsAlive: this.isWarGeneralMode ? generalsAlive : undefined,
                         generalsTotal: this.isWarGeneralMode ? generalsTotal : undefined,
                     };
                 })
                 : undefined,
+            matchSummary: this.over && this.botBattle
+                ? this._buildMatchSummary()
+                : undefined,
         });
         if (this.stopped) {
             stopGame();
         }
+    }
+
+    private _buildMatchSummary(): MatchSummaryData {
+        const cmdMap = new Map<string, MatchCommanderSummary>();
+        const units = this.playerBarn.players.map((p) => {
+            const cmdId = p.commanderId || p.name || `u_${p.__id}`;
+            const cmdName = p.commanderName || p.name || "Chỉ huy";
+            const key = `${p.teamId}:${cmdId}`;
+            let cs = cmdMap.get(key);
+            if (!cs) {
+                cs = {
+                    teamId: p.teamId,
+                    commanderId: p.commanderId || "",
+                    commanderName: cmdName,
+                    generalName: undefined,
+                    generalKills: 0,
+                    generalDamage: 0,
+                    generalAlive: false,
+                    hasGeneral: false,
+                    botKills: 0,
+                    botDamage: 0,
+                    botsAlive: 0,
+                    botsTotal: 0,
+                    totalKills: 0,
+                    totalDamage: 0,
+                    bestBotName: "",
+                    bestBotKills: -1,
+                    bestBotDamage: -1,
+                };
+                cmdMap.set(key, cs);
+            }
+            const dmg = Math.round(p.damageDealt || 0);
+            if (p.isWarGeneral) {
+                cs.hasGeneral = true;
+                cs.generalName = p.name;
+                cs.generalKills += p.kills;
+                cs.generalDamage += dmg;
+                if (!p.dead) cs.generalAlive = true;
+            } else {
+                cs.botsTotal += 1;
+                if (!p.dead) cs.botsAlive += 1;
+                cs.botKills += p.kills;
+                cs.botDamage += dmg;
+                const score = p.kills * 1000 + dmg;
+                const bestScore = cs.bestBotKills * 1000 + cs.bestBotDamage;
+                if (score > bestScore) {
+                    cs.bestBotName = p.botLabel || p.name;
+                    cs.bestBotKills = p.kills;
+                    cs.bestBotDamage = dmg;
+                }
+            }
+            cs.totalKills += p.kills;
+            cs.totalDamage += dmg;
+
+            return {
+                id: p.__id,
+                name: p.name,
+                botLabel: p.botLabel || (p.isWarGeneral ? "Chủ Tướng" : p.name),
+                teamId: p.teamId,
+                commanderId: p.commanderId || "",
+                commanderName: cmdName,
+                isWarGeneral: Boolean(p.isWarGeneral),
+                kills: p.kills,
+                damageDealt: dmg,
+                damageTaken: Math.round(p.damageTaken || 0),
+                timeAlive: Math.round(p.timeAlive || 0),
+                dead: Boolean(p.dead),
+                weapon: p.activeWeapon || "fists",
+            };
+        });
+
+        const commanders = [...cmdMap.values()].map((c) => ({
+            ...c,
+            bestBotKills: Math.max(0, c.bestBotKills),
+            bestBotDamage: Math.max(0, c.bestBotDamage),
+        })).sort((a, b) => (
+            a.teamId - b.teamId
+            || b.totalKills - a.totalKills
+            || b.totalDamage - a.totalDamage
+        ));
+
+        const topUnits = units
+            .sort((a, b) => (
+                (b.kills * 1000 + b.damageDealt) - (a.kills * 1000 + a.damageDealt)
+                || Number(b.isWarGeneral) - Number(a.isWarGeneral)
+            ))
+            .slice(0, 12);
+
+        return {
+            durationSec: Math.round(this.startedTime || this.timeRunning || 0),
+            mapName: String(this.mapName || "main"),
+            battleMode: this.botBattle?.battleMode || "normal",
+            endReason: String(this.endReason || ""),
+            fallenGeneralFactionId: Number(this.fallenGeneralFactionId || 0),
+            commanders,
+            topUnits,
+        };
     }
 
     override _saveGameToDatabase() {

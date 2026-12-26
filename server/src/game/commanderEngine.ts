@@ -384,6 +384,15 @@ export function applyCommanderActionToGame(game: Game, msg: CommanderActionPriva
     }
 
     if (msg.action === "order") {
+        // Global Cancel-All-Orders (e.g. Z hotkey): immediately release EVERY bot owned by this commander
+        if (msg.cancelAll) {
+            for (const p of game.playerBarn.players) {
+                if (p.dead || p.isWarGeneral || p.commanderId !== msg.commanderId) continue;
+                p.commanderOrder = null;
+            }
+            game.updateData();
+            return;
+        }
         if (Array.isArray(msg.unitOrders) && msg.unitOrders.length > 0) {
             const byUnit = new Map<string, (typeof game.playerBarn.players)[number]>();
             for (const p of game.playerBarn.players) {

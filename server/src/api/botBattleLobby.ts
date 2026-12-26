@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { GameConfig } from "../../../shared/gameConfig.ts";
 import { MapDefs } from "../../../shared/defs/mapDefs.ts";
 import { buildFactionCommanderView, buildObserverBattleView } from "../game/commanderEngine.ts";
-import type { LiveFactionStats, LivePlayerData } from "../game/ipcTypes.ts";
+import type { LiveFactionStats, LivePlayerData, MatchSummaryData } from "../game/ipcTypes.ts";
 import type { ApiServer } from "./apiServer.ts";
 
 export type QueueMode = "ranked_war_general" | "casual_war_general" | "ranked_commander" | "casual_commander" | "casual_normal";
@@ -57,6 +57,7 @@ export interface LobbyBotSlot {
     label: string;
     count: number;
     botRole: "rl" | "norl";
+    commanderReady?: boolean;
 }
 
 export interface LobbyCommander {
@@ -126,6 +127,7 @@ export interface LobbyMatchInfo {
     fallenGeneralFactionId?: number;
     factionStats: LiveFactionStats[];
     livingPlayers: LivePlayerData[];
+    matchSummary?: MatchSummaryData | null;
 }
 
 export interface LobbyRoom {
@@ -271,8 +273,9 @@ function sanitizeBots(raw: unknown): LobbyBotSlot[] {
         const label = sanitizeText((item as any).label, 28, `Bot_${i + 1}`);
         const count = clampInt((item as any).count, 0, RANKED_TEAM_BOTS, 0);
         const botRole = (item as any).botRole === "norl" ? "norl" : "rl";
+        const commanderReady = Boolean((item as any).commanderReady);
         if (count <= 0) continue;
-        out.push({ id, label, count, botRole });
+        out.push({ id, label, count, botRole, commanderReady });
     }
     return out;
 }
@@ -1362,6 +1365,7 @@ export class BotBattleLobby {
                 fallenGeneralFactionId: 0,
                 factionStats: [],
                 livingPlayers: [],
+                matchSummary: null,
             };
             room.updatedAt = Date.now();
 
@@ -2381,8 +2385,10 @@ export class BotBattleLobby {
                                 winningTeamId: match.winningTeamId,
                                 endReason: match.endReason || "",
                                 fallenGeneralFactionId: match.fallenGeneralFactionId || 0,
+                                durationSec: Math.round(match.timeRunning || 0),
                                 factionStats: match.factionStats,
                                 livingPlayers: match.livingPlayers,
+                                matchSummary: match.matchSummary ?? null,
                             });
                             this._broadcastRoomState(room);
                         }
@@ -2399,6 +2405,9 @@ export class BotBattleLobby {
                 match.fallenGeneralFactionId = Number(liveGame.fallenGeneralFactionId || match.fallenGeneralFactionId || 0);
                 match.livingPlayers = Array.isArray(liveGame.livingPlayers) ? liveGame.livingPlayers : [];
                 match.factionStats = Array.isArray(liveGame.factionStats) ? liveGame.factionStats : [];
+                if (liveGame.matchSummary) {
+                    match.matchSummary = liveGame.matchSummary;
+                }
 
                 if (liveGame.over && !match.over) {
                     match.over = true;
@@ -2411,8 +2420,10 @@ export class BotBattleLobby {
                         winningTeamId: match.winningTeamId,
                         endReason: match.endReason || "",
                         fallenGeneralFactionId: match.fallenGeneralFactionId || 0,
+                        durationSec: Math.round(match.timeRunning || 0),
                         factionStats: match.factionStats,
                         livingPlayers: match.livingPlayers,
+                        matchSummary: match.matchSummary ?? null,
                     });
                     this._broadcastRoomState(room);
                 } else {
@@ -3010,12 +3021,14 @@ export class BotBattleLobby {
                                 if (!room || !cmd || !room.match || !isTacticalMode(room.battleMode)) return;
                                 const unitOrders = Array.isArray(msg.unitOrders) ? msg.unitOrders : undefined;
                                 const botUnitIds = Array.isArray(msg.botUnitIds) ? msg.botUnitIds : [];
+                                const cancelAll = Boolean(msg.cancelAll);
                                 await this._apiServer.commanderAction({
                                     gameId: room.match.gameId,
                                     action: "order",
                                     commanderId: cmd.id,
                                     factionId: cmd.factionId,
                                     botUnitIds,
+                                    cancelAll,
                                     order: msg.order,
                                     unitOrders,
                                 });

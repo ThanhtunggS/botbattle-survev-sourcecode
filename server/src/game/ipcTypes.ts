@@ -72,8 +72,55 @@ export interface LiveFactionStats {
     dead: number;
     total: number;
     kills: number;
+    damageDealt?: number;
     generalsAlive?: number;
     generalsTotal?: number;
+}
+
+export interface MatchCommanderSummary {
+    teamId: number;
+    commanderId: string;
+    commanderName: string;
+    generalName?: string;
+    generalKills: number;
+    generalDamage: number;
+    generalAlive: boolean;
+    hasGeneral: boolean;
+    botKills: number;
+    botDamage: number;
+    botsAlive: number;
+    botsTotal: number;
+    totalKills: number;
+    totalDamage: number;
+    bestBotName: string;
+    bestBotKills: number;
+    bestBotDamage: number;
+}
+
+export interface MatchUnitSummary {
+    id: number;
+    name: string;
+    botLabel: string;
+    teamId: number;
+    commanderId: string;
+    commanderName: string;
+    isWarGeneral: boolean;
+    kills: number;
+    damageDealt: number;
+    damageTaken: number;
+    timeAlive: number;
+    dead: boolean;
+    weapon: string;
+}
+
+export interface MatchSummaryData {
+    durationSec: number;
+    mapName: string;
+    battleMode: "war_general" | "commander" | "normal" | "custom";
+    endReason: string;
+    fallenGeneralFactionId: number;
+    commanders: MatchCommanderSummary[];
+    topUnits: MatchUnitSummary[];
 }
 
 export interface LiveMapLayout {
@@ -131,6 +178,7 @@ export interface GameData {
     battleMode?: "war_general" | "commander" | "normal" | "custom";
     commanderState?: CommanderGameState;
     factionStats?: LiveFactionStats[];
+    matchSummary?: MatchSummaryData;
     smokes?: Array<{ pos: { x: number; y: number }; rad: number; layer: number }>;
     airdrops?: Array<{ id: number; pos: { x: number; y: number }; landed: boolean }>;
 }

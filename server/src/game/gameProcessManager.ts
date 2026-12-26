@@ -212,6 +212,7 @@ export class GameProcess {
         this.gameData.over = false;
         this.gameData.winningTeamId = 0;
         this.gameData.factionStats = undefined;
+        this.gameData.matchSummary = undefined;
         this.gameData.stopped = false;
         this.mapLayout = undefined;
         this.state = ProcState.CreatingGame;
@@ -791,6 +792,7 @@ export class GameProcessManager {
                     battleMode: g.battleMode ?? null,
                     commanderState: g.commanderState ?? null,
                     factionStats: g.factionStats ?? null,
+                    matchSummary: g.matchSummary ?? null,
                 };
             });
     }
