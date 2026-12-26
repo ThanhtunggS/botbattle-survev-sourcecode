@@ -267,7 +267,7 @@ export class GameProcessManager {
         fairModeSlots: Config.performance?.fairModeSlots ?? true,
         maxProcessReuses: Config.performance?.maxProcessReuses ?? 10,
         minIdleProcs: Config.performance?.minIdleProcs ?? 1,
-        keepAliveTimeoutMs: Config.performance?.keepAliveTimeoutMs ?? 25000,
+        keepAliveTimeoutMs: Math.max(45000, Config.performance?.keepAliveTimeoutMs ?? 60000),
         closeRoomWhenNoRl: Config.performance?.closeRoomWhenNoRl ?? false,
         closeRoomWatchName: String((Config.performance as any)?.closeRoomWatchName ?? "").trim(),
     };
@@ -380,7 +380,7 @@ export class GameProcessManager {
         if (patch.keepAliveTimeoutMs !== undefined) {
             const v = Math.floor(Number(patch.keepAliveTimeoutMs));
             if (Number.isFinite(v)) {
-                this.perf.keepAliveTimeoutMs = Math.max(10000, Math.min(120000, v));
+                this.perf.keepAliveTimeoutMs = Math.max(15000, Math.min(180000, v));
             }
         }
         if (patch.closeRoomWhenNoRl !== undefined || patch.closeRoomWatchName !== undefined) {

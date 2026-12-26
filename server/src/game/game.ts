@@ -241,10 +241,12 @@ export class Game {
                 }
             } else {
                 this.noPlayersTicker = 0;
-                this.deployTimeLeft = Math.max(0, this.deployTimeLeft - dt);
-                if (this.deployTimeLeft <= 0) {
-                    this.commanderPhase = "combat";
-                    this.updateData();
+                if (this.playerBarn.getAliveTeams().length >= 2 || this.timeRunning >= 20) {
+                    this.deployTimeLeft = Math.max(0, this.deployTimeLeft - dt);
+                    if (this.deployTimeLeft <= 0) {
+                        this.commanderPhase = "combat";
+                        this.updateData();
+                    }
                 }
             }
         }
@@ -446,10 +448,32 @@ export class Game {
         );
     }
 
+    getPendingJoinFactionIds(now = Date.now()): Set<number> {
+        const pending = new Set<number>();
+        for (const tok of this.joinTokens.values()) {
+            if (tok.type === "join" && tok.expiresAt > now && tok.data.factionId) {
+                pending.add(tok.data.factionId);
+            }
+        }
+        return pending;
+    }
+
     checkGameOver() {
         if (this.over) return;
 
         const didGameEnd = this.started && this.modeManager.aliveCount() <= 1;
+
+        if (didGameEnd && this.botBattle && this.startedTime < 60 && this.joinTokens.size > 0) {
+            const activeFactions = new Set<number>(
+                this.playerBarn.getAliveTeams().map((t) => t.id),
+            );
+            for (const fid of this.getPendingJoinFactionIds()) {
+                activeFactions.add(fid);
+            }
+            if (activeFactions.size > 1) {
+                return;
+            }
+        }
 
         if (didGameEnd) {
             this.over = true;

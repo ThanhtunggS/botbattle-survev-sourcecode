@@ -308,9 +308,13 @@ export class ApiServer {
         const now = Date.now();
         this._pruneAiTelemetry(now);
 
+        let failedRegions = 0;
         for (const reg of targets) {
             const res = await reg.getLiveGames();
-            if (!res || !Array.isArray(res.games)) continue;
+            if (!res || !Array.isArray(res.games)) {
+                failedRegions++;
+                continue;
+            }
             for (const g of res.games) {
                 const players = Array.isArray(g.livingPlayers) ? g.livingPlayers : [];
                 const enrichedPlayers = players.map((p: any) => {
@@ -320,7 +324,7 @@ export class ApiServer {
                 games.push({ ...g, region: reg.id, livingPlayers: enrichedPlayers });
             }
         }
-        return { games, ts: now };
+        return { games, ok: targets.length > 0 && failedRegions === 0, failedRegions, ts: now };
     }
 
     async spectatePlayer(regionId: string, gameId: string, playerId: number, allowedTeamId?: number) {

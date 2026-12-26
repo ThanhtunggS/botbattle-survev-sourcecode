@@ -52,7 +52,7 @@ export class ClientBarn {
     }
 
     addClientWithPlayer(socket: ClientSocket<Client>, joinData: JoinTokenData, joinMsg: net.JoinMsg) {
-        if (Config.rateLimitsEnabled) {
+        if (Config.rateLimitsEnabled && !this.game.botBattle) {
             const count = this.clients.filter(
                 (c) => {
                     return c.ip === socket.ip()
@@ -284,6 +284,7 @@ export class ClientBarn {
 
         player.setPartDirty();
         player.group?.checkPlayers();
+        player.team?.checkPlayers();
         player.setGroupStatuses();
         player.questManager.flushProgress();
 

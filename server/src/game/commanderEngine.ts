@@ -250,6 +250,61 @@ export function computePresetFormationPositions(
 }
 
 export function applyCommanderActionToGame(game: Game, msg: CommanderActionPrivateBody) {
+    if (msg.action === "surrender_faction") {
+        const targetTeamId = Number(msg.factionId || 0);
+        if (!targetTeamId) return;
+
+        // 1. Purge all pending join tokens for this faction so staggered bots cannot join late
+        for (const [tokKey, tok] of [...game.joinTokens.entries()]) {
+            if (tok.type === "join" && tok.data.factionId === targetTeamId) {
+                game.joinTokens.delete(tokKey);
+            }
+        }
+
+        // 2. Kill every living/downed player of this faction (even during deployment phase)
+        for (const p of [...game.playerBarn.players]) {
+            if (p.teamId !== targetTeamId) continue;
+            if (!p.dead) {
+                p.downed = false;
+                p.kill({
+                    damageType: GameConfig.DamageType.Gas,
+                    dir: v2.create(1, 0),
+                });
+            }
+        }
+
+        // 3. Disconnect all bot sockets belonging to the surrendered faction
+        for (const client of [...game.clientBarn.clients]) {
+            if (client.player && client.player.teamId === targetTeamId) {
+                try {
+                    client.disconnect();
+                } catch {
+                    // ignore disconnected or mock sockets
+                }
+            }
+        }
+
+        // 4. Force game.started so checkGameOver declares the winner immediately even during deployment
+        game.started = true;
+        game.checkGameOver();
+        if (game.over && game.isCommanderMode) {
+            game.commanderPhase = "finished";
+        }
+        game.updateData();
+        return;
+    }
+
+    if (msg.action === "force_stop") {
+        game.joinTokens.clear();
+        game.over = true;
+        game.stopTicker = 0;
+        if (game.isCommanderMode) {
+            game.commanderPhase = "finished";
+        }
+        game.stop();
+        return;
+    }
+
     if (!game.isCommanderMode) return;
 
     if (msg.action === "deploy") {

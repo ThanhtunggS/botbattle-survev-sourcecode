@@ -110,7 +110,7 @@ export const zCreateBotBattleGameBody = z.object({
 
 export const zCommanderActionPrivateBody = z.object({
     gameId: z.string(),
-    action: z.enum(["deploy", "deploy_ready", "order"]),
+    action: z.enum(["deploy", "deploy_ready", "order", "surrender_faction", "force_stop"]),
     commanderId: z.string().max(64),
     factionId: z.number().int().min(1).max(5).optional(),
     expectedCommanderIds: z.array(z.string().max(64)).optional(),

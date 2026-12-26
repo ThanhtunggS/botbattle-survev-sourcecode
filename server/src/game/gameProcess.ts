@@ -134,6 +134,8 @@ async function sendQuestProgress(userId: string, progress: Array<{ id: string; d
  */
 class ServerGame extends Game {
     private _sentMapLayoutForGameId: string | null = null;
+    private _lastUpdateDataMs = 0;
+    private _lastSentPhase: string | null = null;
 
     private _buildMapLayout() {
         const msg = this.map?.msg;
@@ -173,13 +175,27 @@ class ServerGame extends Game {
     }
 
     override updateData() {
+        const nowMs = Date.now();
+        const needsMapLayout = Boolean(this.map?.msg && this._sentMapLayoutForGameId !== this.id);
+        const phaseChanged = this._lastSentPhase !== this.commanderPhase;
+        if (
+            !this.over
+            && !this.stopped
+            && !needsMapLayout
+            && !phaseChanged
+            && (nowMs - this._lastUpdateDataMs) < 75
+        ) {
+            return;
+        }
         let mapLayout = undefined;
-        if (this.map?.msg && this._sentMapLayoutForGameId !== this.id) {
+        if (needsMapLayout) {
             mapLayout = this._buildMapLayout();
             if (mapLayout) {
                 this._sentMapLayoutForGameId = this.id;
             }
         }
+        this._lastUpdateDataMs = nowMs;
+        this._lastSentPhase = this.commanderPhase;
         sendMsg({
             type: ProcessMsgType.UpdateData,
             id: this.id,
@@ -425,8 +441,9 @@ process.on("message", (msg: ProcessMsg) => {
 });
 
 setInterval(() => {
-    if (Date.now() - lastMsgTime > 25000) {
-        console.log("Game process has not received a message in 25 seconds, exiting");
+    const childKeepAliveTimeoutMs = Math.max(45000, (Config.performance?.keepAliveTimeoutMs ?? 30000) + 15000);
+    if (Date.now() - lastMsgTime > childKeepAliveTimeoutMs) {
+        console.log(`Game process has not received a message in ${Math.round(childKeepAliveTimeoutMs / 1000)} seconds, exiting`);
         process.exit();
     }
 
@@ -549,7 +566,7 @@ app.ws<GameSocketData>("/play", {
             return;
         }
 
-        if (gameHTTPRateLimit.isRateLimited(ip) || gameWsRateLimit.isIpRateLimited(ip)) {
+        if (!game.botBattle && (gameHTTPRateLimit.isRateLimited(ip) || gameWsRateLimit.isIpRateLimited(ip))) {
             res.cork(() => {
                 game!.logger.warn("Websocket upgrade closed: Rate limited");
                 res.writeStatus("429 Too Many Requests");

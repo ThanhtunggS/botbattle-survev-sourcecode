@@ -166,6 +166,11 @@ const mockApiServer: any = {
 };
 
 const lobby = new BotBattleLobby(mockApiServer);
+lobby.matchCheckDurationMs = 120;
+lobby.draftDurationMs = 200;
+lobby.draftGraceMs = 40;
+lobby.revealDurationMs = 0;
+
 const { room, commander: host } = lobby.createRoom({
     hostName: "Tung",
     commanderId: "cmd_host",
@@ -202,37 +207,68 @@ assert.ok(plan.tokensByCommander.get(host.id)!.every((t) => t.factionId === 1));
 assert.ok(plan.tokensByCommander.get(guest.id)!.every((t) => t.factionId === 2));
 
 const startRes = await lobby.startMatch(room.code, host.id);
-assert.ok("ok" in startRes && startRes.ok);
+assert.ok("ok" in startRes && startRes.ok && startRes.status === "drafting");
+assert.equal(room.status, "drafting");
+assert.ok("ok" in (await lobby.draftLock(room.code, host.id)));
+assert.ok("ok" in (await lobby.draftLock(room.code, guest.id)));
 assert.equal(mockApiServer.createdPayload.factionCount, 3);
 assert.equal(mockApiServer.createdPayload.playerData.length, 9);
 assert.equal(room.status, "in_match");
 
 console.log("[PASS] BotBattleLobby tree model, caps & dispatch verified!");
 
-console.log("=== Test 3: Ranked 60v60 Party & Server-Side Auto Matchmaking ===");
+console.log("=== Test 3: Ranked 60v60 Party -> Match Check (10s) -> Blind Draft (45s) -> Reveal ===");
 const pA1 = lobby.createOrGetParty({ commanderId: "r_a1", name: "Alpha1" });
 lobby.addMemberToParty(pA1.id, { commanderId: "r_a2", name: "Alpha2" });
 const quotaA = Math.floor(60 / pA1.members.size);
 assert.equal(quotaA, 30);
-assert.ok("ok" in lobby.setPartyMemberBots("r_a1", [{ id: "rl5", label: "RL5", count: 30, botRole: "rl" }]));
-assert.ok("ok" in lobby.setPartyMemberBots("r_a2", [{ id: "rl4", label: "RL4", count: 10, botRole: "rl" }])); // normalized -> 30
-assert.equal(pA1.members.get("r_a2")!.bots[0].count, 30, "Party loadout must normalize to exact quota (30)");
 lobby.setPartyMemberReady("r_a2", true);
 
 const pB1 = lobby.createOrGetParty({ commanderId: "r_b1", name: "Bravo1" });
 lobby.addMemberToParty(pB1.id, { commanderId: "r_b2", name: "Bravo2" });
 lobby.addMemberToParty(pB1.id, { commanderId: "r_b3", name: "Bravo3" });
 assert.equal(Math.floor(60 / pB1.members.size), 20);
-lobby.setPartyMemberBots("r_b1", [{ id: "norl", label: "NORL", count: 20, botRole: "norl" }]);
-lobby.setPartyMemberBots("r_b2", [{ id: "norl", label: "NORL", count: 20, botRole: "norl" }]);
-lobby.setPartyMemberBots("r_b3", [{ id: "norl", label: "NORL", count: 20, botRole: "norl" }]);
 lobby.setPartyMemberReady("r_b2", true);
 lobby.setPartyMemberReady("r_b3", true);
 
+// Parties queue with ZERO pre-picked bots!
 const q1 = await lobby.startRankedQueue("r_a1");
 assert.ok("ok" in q1 && q1.ok && !q1.matched, "First party waits in queue");
 const q2 = await lobby.startRankedQueue("r_b1");
-assert.ok("ok" in q2 && q2.ok && q2.matched, "Second party triggers automatic 60v60 match");
+assert.ok("ok" in q2 && q2.ok && q2.matched && q2.checkId, "Second party triggers Match Found Ready Check");
+assert.equal(pA1.status, "match_found");
+assert.equal(pB1.status, "match_found");
+
+let lastCheckRes: any = null;
+for (const cid of ["r_a1", "r_a2", "r_b1", "r_b2", "r_b3"]) {
+    lastCheckRes = lobby.respondMatchCheck(cid, q2.checkId, true);
+}
+assert.equal(lastCheckRes?.status, "drafting");
+const rankedRoom = lobby.rooms.get(lastCheckRes.roomCode)!;
+assert.equal(rankedRoom.status, "drafting");
+
+// Blind Pick masking verification
+assert.ok("ok" in lobby.draftSetBots(rankedRoom.code, "r_a1", [{ id: "rl5", label: "RL5", count: 30, botRole: "rl" }]));
+assert.ok("ok" in lobby.draftSetBots(rankedRoom.code, "r_b1", [{ id: "norl", label: "NORL", count: 20, botRole: "norl" }]));
+const viewF1 = lobby.serializeDraftFor(rankedRoom, 1, false);
+assert.equal(viewF1.factions[0].hidden, false);
+assert.equal(viewF1.factions[0].commanders[0].bots.length, 1, "Faction 1 must see ally bots during draft");
+assert.equal(viewF1.factions[1].hidden, true);
+assert.equal(viewF1.factions[1].commanders[0].bots.length, 0, "Faction 1 must NOT see enemy bots during blind draft");
+
+// Ranked lock requires exact quota
+const badLock = await lobby.draftLock(rankedRoom.code, "r_a2", [{ id: "rl4", label: "RL4", count: 10, botRole: "rl" }]);
+assert.equal((badLock as any).error, "incomplete_bot_squad");
+assert.ok("ok" in (await lobby.draftLock(rankedRoom.code, "r_a1")));
+assert.ok("ok" in (await lobby.draftLock(rankedRoom.code, "r_a2", [{ id: "rl4", label: "RL4", count: 30, botRole: "rl" }])));
+assert.ok("ok" in (await lobby.draftLock(rankedRoom.code, "r_b1")));
+assert.ok("ok" in (await lobby.draftLock(rankedRoom.code, "r_b2", [{ id: "norl", label: "NORL", count: 20, botRole: "norl" }])));
+assert.ok("ok" in (await lobby.draftLock(rankedRoom.code, "r_b3", [{ id: "norl", label: "NORL", count: 20, botRole: "norl" }])));
+
+const revealed = lobby.serializeDraftFor(rankedRoom, 1, true);
+assert.equal(revealed.factions[1].hidden, false);
+assert.equal(revealed.factions[1].usedBots, 60);
+
 assert.equal(mockApiServer.createdPayload.factionCount, 2);
 assert.equal(mockApiServer.createdPayload.maxBotsPerFaction, 60);
 assert.equal(mockApiServer.createdPayload.playerData.length, 120);
@@ -240,7 +276,7 @@ const t1Count = mockApiServer.createdPayload.playerData.filter((p: any) => p.fac
 const t2Count = mockApiServer.createdPayload.playerData.filter((p: any) => p.factionId === 2).length;
 assert.equal(t1Count, 60);
 assert.equal(t2Count, 60);
-console.log("[PASS] Ranked 60v60 Party & Auto-Matchmaking verified (60 vs 60 = 120 bots)!");
+console.log("[PASS] Ranked 60v60 Ready Check -> Blind Draft -> Reveal verified (60 vs 60 = 120 bots)!");
 
 console.log("=== Test 4: Commander Mode Deployment Phase, Presets & Ready-Early ===");
 const cmdGame = new Game("test-commander-01", {
@@ -389,6 +425,9 @@ const sr3 = await lobby.startRankedQueue("sep_3");
 assert.equal((sr1 as any).matched, false, "ranked_commander must not match casual_commander");
 assert.equal((sr2 as any).matched, false, "casual_commander must not match casual_normal");
 assert.equal((sr3 as any).matched, false, "casual_normal must wait for another casual_normal");
+lobby.cancelRankedQueue("sep_1");
+lobby.cancelRankedQueue("sep_2");
+lobby.cancelRankedQueue("sep_3");
 console.log("[PASS] 3 independent matchmaking queues verified!");
 
 console.log("=== Test 7: Sticky Party Elimination, Mode Isolation & Deployment Input Freeze ===");
@@ -658,9 +697,339 @@ lobby.setCommanderBots(sizeRoom.code, sizeHost.id, [{ id: "rl5", label: "RL5", c
 lobby.setCommanderBots(sizeRoom.code, sizeJoin.commander.id, [{ id: "norl", label: "NORL", count: 2, botRole: "norl" }]);
 lobby.setReady(sizeRoom.code, sizeJoin.commander.id, true);
 const startSizeRes = await lobby.startMatch(sizeRoom.code, sizeHost.id);
-assert.ok("ok" in startSizeRes && startSizeRes.ok);
-assert.equal(mockApiServer.createdPayload?.mapSize, "large", "startMatch must forward mapSize to createBotBattleGame");
+assert.ok("ok" in startSizeRes && startSizeRes.ok && startSizeRes.status === "drafting");
+assert.ok("ok" in (await lobby.draftLock(sizeRoom.code, sizeHost.id)));
+assert.ok("ok" in (await lobby.draftLock(sizeRoom.code, sizeJoin.commander.id)));
+assert.equal(mockApiServer.createdPayload?.mapSize, "large", "startMatch->draftLock must forward mapSize to createBotBattleGame");
 
 console.log("[PASS] Custom mapSize ('default' vs 'large'), richer large-map buildings & loot, and lobby propagation verified!");
+
+console.log("=== Test 11: Ready Check Decline/Requeue, Draft Dodge & Custom Flexible Lock ===");
+const dA = lobby.createOrGetParty({ commanderId: "dec_a", name: "DecA", queueMode: "casual_commander" });
+const dB = lobby.createOrGetParty({ commanderId: "dec_b", name: "DecB", queueMode: "casual_commander" });
+await lobby.startRankedQueue("dec_a");
+const decMatch = await lobby.startRankedQueue("dec_b");
+assert.ok("ok" in decMatch && decMatch.checkId);
+// dec_b declines -> dec_b returns to forming, dec_a auto-requeues to searching!
+lobby.respondMatchCheck("dec_b", decMatch.checkId, false);
+assert.equal(dB.status, "forming", "Declining party must return to forming");
+assert.equal(dA.status, "searching", "Innocent party must auto-requeue to searching");
+assert.equal(lobby.queues.casual_commander[0], dA.id, "Innocent party must be placed at front of queue");
+lobby.cancelRankedQueue("dec_a");
+
+// Custom flexible lock (1..maxAllowed) + Dodge cleanup
+const { room: dodgeRoom, commander: dodgeHost } = lobby.createRoom({
+    hostName: "DodgeHost",
+    commanderId: "dodge_h",
+    factionCount: 2,
+    maxBotsPerFaction: 20,
+});
+const dodgeGuest = lobby.joinRoom({ roomCode: dodgeRoom.code, commanderName: "DodgeGuest", commanderId: "dodge_g", factionId: 2 });
+assert.ok(!("error" in dodgeGuest));
+lobby.setReady(dodgeRoom.code, "dodge_g", true);
+assert.ok("ok" in (await lobby.startMatch(dodgeRoom.code, dodgeHost.id)));
+assert.equal(dodgeRoom.status, "drafting");
+// Host locks with only 3/20 bots (allowed in Custom!)
+assert.ok("ok" in (await lobby.draftLock(dodgeRoom.code, "dodge_h", [{ id: "rl5", label: "RL5", count: 3, botRole: "rl" }])));
+// Guest dodges during draft -> room cleanly returns to lobby
+lobby.leaveRoom(dodgeRoom.code, "dodge_g");
+assert.equal(dodgeRoom.status, "lobby", "Custom room must return to lobby when a player leaves during draft");
+assert.equal(dodgeRoom.draft, null, "Draft metadata must be cleared after dodge");
+console.log("[PASS] Ready Check decline/requeue, Custom flexible lock & draft dodge cleanup verified!");
+
+console.log("=== Test 12: surrender_faction Bot Cleanup, 5-Man 4/5 Vote, 120s Cooldown & Waiting Room ===");
+// 12a. Engine-level surrender_faction kills ALL bots, purges pending joinTokens & works during deployment
+for (const bMode of ["normal", "commander"] as const) {
+    const sg = new Game(`test-surr-${bMode}`, {
+        mapName: "main",
+        teamMode: TeamMode.Squad,
+        botBattle: {
+            enabled: true,
+            roomCode: "SURR01",
+            factionCount: 2,
+            maxBotsPerFaction: 10,
+            battleMode: bMode,
+        },
+    });
+    const st1 = sg.playerBarn.teams[0];
+    const st2 = sg.playerBarn.teams[1];
+    const { group: sg1 } = sg.playerBarn.getGroupAndTeam({ playerCount: 2, groupHashToJoin: "", autoFill: false }, 1)!;
+    const { group: sg2 } = sg.playerBarn.getGroupAndTeam({ playerCount: 1, groupHashToJoin: "", autoFill: false }, 2)!;
+    const sp1 = sg.playerBarn.addTestPlayer({ name: "S1_A", pos: v2.create(200, 200), group: sg1, team: st1 });
+    const sp2 = sg.playerBarn.addTestPlayer({ name: "S1_B", pos: v2.create(220, 220), group: sg1, team: st1 });
+    const spEnemy = sg.playerBarn.addTestPlayer({ name: "S2_A", pos: v2.create(700, 700), group: sg2, team: st2 });
+    sg.addJoinTokens([
+        { joinToken: "tok_f1_pending", userId: null, ip: "127.0.0.1", factionId: 1, botRole: "rl" },
+        { joinToken: "tok_f2_pending", userId: null, ip: "127.0.0.1", factionId: 2, botRole: "rl" },
+    ], false);
+
+    applyCommanderActionToGame(sg, {
+        gameId: sg.id,
+        action: "surrender_faction",
+        commanderId: "system",
+        factionId: 1,
+    });
+    assert.equal(sg.joinTokens.has("tok_f1_pending"), false, `[${bMode}] pending F1 joinToken must be purged`);
+    assert.equal(sg.joinTokens.has("tok_f2_pending"), true, `[${bMode}] F2 joinToken must stay intact`);
+    assert.equal(sp1.dead, true, `[${bMode}] F1 bot A must be dead`);
+    assert.equal(sp2.dead, true, `[${bMode}] F1 bot B must be dead`);
+    assert.equal(spEnemy.dead, false, `[${bMode}] F2 enemy must remain alive`);
+    assert.equal(sg.over, true, `[${bMode}] game must end after only 1 faction remains`);
+    assert.equal(sg.winningTeamId, 2, `[${bMode}] surviving faction 2 must win`);
+}
+
+// 12b. Lobby 5-man team surrender vote requires 4/5, enforces 120s cooldown & keeps party intact with inMatch badge
+let surrenderedPayload: any = null;
+mockApiServer.commanderAction = async (payload: any) => {
+    surrenderedPayload = payload;
+    return { ok: true };
+};
+const votePartyA = lobby.createOrGetParty({ commanderId: "v_a1", name: "VA1", queueMode: "ranked_commander" });
+for (const i of [2, 3, 4, 5]) {
+    lobby.addMemberToParty(votePartyA.id, { commanderId: `v_a${i}`, name: `VA${i}` });
+    lobby.setPartyMemberReady(`v_a${i}`, true);
+}
+lobby.createOrGetParty({ commanderId: "v_b1", name: "VB1", queueMode: "ranked_commander" });
+await lobby.startRankedQueue("v_a1");
+const vMatch = await lobby.startRankedQueue("v_b1");
+assert.ok("ok" in vMatch && vMatch.checkId);
+for (const cid of ["v_a1", "v_a2", "v_a3", "v_a4", "v_a5", "v_b1"]) {
+    lobby.respondMatchCheck(cid, vMatch.checkId, true);
+}
+const vRoomCode = lobby.onlineCommanders.get("v_a1")!.roomCode!;
+const vRoom = lobby.rooms.get(vRoomCode)!;
+for (const i of [1, 2, 3, 4, 5]) {
+    assert.ok("ok" in (await lobby.draftLock(vRoomCode, `v_a${i}`, [{ id: "rl5", label: "RL5", count: 12, botRole: "rl" }])));
+}
+assert.ok("ok" in (await lobby.draftLock(vRoomCode, "v_b1", [{ id: "norl", label: "NORL", count: 60, botRole: "norl" }])));
+assert.equal(vRoom.status, "in_match");
+
+// Return-to-waiting-room keeps party & flags remaining teammates as inMatch ("ĐANG CHƠI")
+lobby.returnToWaitingRoom(vRoomCode, "v_a5");
+assert.equal(votePartyA.members.get("v_a5")?.inMatch, false);
+assert.equal(votePartyA.members.get("v_a1")?.inMatch, true);
+assert.equal(lobby.serializeParty(votePartyA).anyMemberInMatch, true);
+assert.equal((await lobby.startRankedQueue("v_a1") as any).error, "teammate_in_match");
+// Restore v_a5 back into active set to test exact 5-man -> 4/5 vote
+vRoom.commanders.get("v_a5")!.inMatch = true;
+votePartyA.members.get("v_a5")!.inMatch = true;
+
+// Start 5-man surrender vote -> requires 4/5
+const sStart = await lobby.requestSurrender(vRoomCode, "v_a1");
+assert.ok("ok" in sStart && sStart.ok && !sStart.immediate && sStart.required === 4 && sStart.total === 5);
+// Duplicate while active blocked
+assert.equal((await lobby.requestSurrender(vRoomCode, "v_a2") as any).error, "surrender_vote_active");
+// Two NO votes -> max YES is 3 < 4 -> fails early
+await lobby.castSurrenderVote(vRoomCode, "v_a2", false);
+await lobby.castSurrenderVote(vRoomCode, "v_a3", false);
+assert.equal(vRoom.surrenderVotes?.has(1), false, "Vote must fail early after 2/5 NO votes");
+// Immediate retry blocked by 120s cooldown
+const cdRes = await lobby.requestSurrender(vRoomCode, "v_a1");
+assert.equal((cdRes as any).error, "surrender_cooldown");
+assert.ok((cdRes as any).remainingSec > 100 && (cdRes as any).remainingSec <= 120);
+
+// Simulate cooldown elapsed -> 4/5 YES passes and executes surrender_faction IPC
+vRoom.surrenderCooldownUntil!.set(1, Date.now() - 1000);
+await lobby.requestSurrender(vRoomCode, "v_a1");
+await lobby.castSurrenderVote(vRoomCode, "v_a2", true);
+await lobby.castSurrenderVote(vRoomCode, "v_a3", true);
+await lobby.castSurrenderVote(vRoomCode, "v_a4", true); // 4/5 YES!
+assert.equal(surrenderedPayload?.action, "surrender_faction");
+assert.equal(surrenderedPayload?.factionId, 1);
+assert.equal(votePartyA.members.size, 5, "Party must stay intact after surrender (return to waiting room!)");
+assert.equal(votePartyA.status, "forming", "Party must return to forming after entire faction surrendered");
+assert.equal(lobby.serializeParty(votePartyA).anyMemberInMatch, false);
+console.log("[PASS] surrender_faction cleanup, 5-man 4/5 vote, 120s cooldown & waiting-room 'Đang chơi' verified!");
+
+// 13. Mid-match early-termination guards, force_stop, team.checkPlayers() & WS reattach
+console.log("\n=== TEST 13: Mid-Match Stability Guards (HTTP error, staggered join, force_stop, disconnect, reattach) ===");
+{
+    // 13a. pollLiveMatches() ignores transient HTTP failure (ok: false) & requires missingPollsBeforeEnd consecutive misses
+    const origGetLive = mockApiServer.getLiveGames;
+    const origCmdAction = mockApiServer.commanderAction;
+    const stabilityCmds: any[] = [];
+    mockApiServer.commanderAction = async (payload: any) => {
+        stabilityCmds.push(payload);
+        return { ok: true };
+    };
+
+    const { room: sRoom } = lobby.createRoom({
+        commanderId: "stab_h1",
+        hostName: "StabHost",
+        title: "Stability",
+        factionCount: 2,
+        maxBotsPerFaction: 10,
+        battleMode: "commander",
+    });
+    const stabMsgs: any[] = [];
+    const stabWs = { send: (raw: string) => stabMsgs.push(JSON.parse(raw)), readyState: 1 };
+    const stabClients: Map<string, any> = (lobby as any)._clients;
+    stabClients.set("stab_sock_1", {
+        commanderId: "stab_h1",
+        roomCode: sRoom.code,
+        partyId: null,
+        sentLayoutGames: new Set(),
+        ws: stabWs,
+    });
+    sRoom.status = "in_match";
+    sRoom.match = {
+        gameId: "stab_game_1",
+        urls: ["ws://127.0.0.1:8001/play"],
+        startedAt: Date.now() - 25000,
+        over: false,
+        winningTeamId: 0,
+        aliveCount: 20,
+        timeRunning: 25,
+        missingPollCount: 0,
+        factionStats: [],
+        livingPlayers: [],
+    };
+    lobby.missingPollsBeforeEnd = 3;
+
+    // Transient HTTP failure -> ok: false must NOT increment or end match
+    mockApiServer.getLiveGames = async () => ({ games: [], ok: false, failedRegions: 1, ts: Date.now() });
+    await lobby.pollLiveMatches();
+    await lobby.pollLiveMatches();
+    await lobby.pollLiveMatches();
+    await lobby.pollLiveMatches();
+    assert.equal(sRoom.match.over, false, "Transient HTTP failure must never end an active match");
+    assert.equal(sRoom.match.missingPollCount, 0, "Transient HTTP failure must not increment missingPollCount");
+
+    // 2 confirmed misses (< 3) must NOT end match
+    mockApiServer.getLiveGames = async () => ({ games: [], ok: true, failedRegions: 0, ts: Date.now() });
+    await lobby.pollLiveMatches();
+    await lobby.pollLiveMatches();
+    assert.equal(sRoom.match.over, false, "2/3 missing polls must not end match");
+    assert.equal(sRoom.match.missingPollCount, 2);
+
+    // Game reappears -> missingPollCount must reset to 0
+    mockApiServer.getLiveGames = async () => ({
+        games: [{ gameId: "stab_game_1", aliveCount: 18, timeRunning: 26, over: false, livingPlayers: [], factionStats: [] }],
+        ok: true,
+        failedRegions: 0,
+        ts: Date.now(),
+    });
+    await lobby.pollLiveMatches();
+    assert.equal(sRoom.match.missingPollCount, 0, "Reappearing game must reset missingPollCount");
+
+    // 13e. reattachCommanderToMatch restores roomCode & clears sentLayoutGames
+    const reattachedMeta = stabClients.get("stab_sock_1")!;
+    reattachedMeta.roomCode = null;
+    reattachedMeta.sentLayoutGames.add("stab_game_1");
+    const reattached = lobby.reattachCommanderToMatch(stabWs, reattachedMeta, "stab_h1", sRoom.code);
+    assert.equal(reattached?.code, sRoom.code);
+    assert.equal(reattachedMeta.roomCode, sRoom.code);
+    assert.equal(reattachedMeta.sentLayoutGames.has("stab_game_1"), false);
+    assert.ok(stabMsgs.some((m) => m.type === "room_state" && m.room?.code === sRoom.code));
+
+    // 3 consecutive confirmed misses -> ends match cleanly & removes offline commander ghosts
+    mockApiServer.getLiveGames = async () => ({ games: [], ok: true, failedRegions: 0, ts: Date.now() });
+    await lobby.pollLiveMatches();
+    await lobby.pollLiveMatches();
+    await lobby.pollLiveMatches();
+    assert.equal(sRoom.match.over, true, "3/3 confirmed missing polls must end match");
+    assert.equal(sRoom.status, "finished");
+
+    // 13c. Custom room returnToWaitingRoom with active match fires force_stop
+    sRoom.status = "in_match";
+    sRoom.match = {
+        gameId: "stab_custom_orphan",
+        urls: ["ws://127.0.0.1:8001/play"],
+        startedAt: Date.now() - 20000,
+        over: false,
+        winningTeamId: 0,
+        aliveCount: 10,
+        timeRunning: 20,
+        missingPollCount: 0,
+        factionStats: [],
+        livingPlayers: [],
+    };
+    sRoom.commanders.get("stab_h1")!.inMatch = true;
+    lobby.returnToWaitingRoom(sRoom.code, "stab_h1");
+    assert.ok(
+        stabilityCmds.some((c) => c.action === "force_stop" && c.gameId === "stab_custom_orphan"),
+        "All players leaving custom match must fire force_stop",
+    );
+    lobby.leaveRoom(sRoom.code, "stab_h1");
+    stabClients.delete("stab_sock_1");
+
+    // 13b. Game.checkGameOver() holds match open while Faction 2 has pending joinToken (startedTime < 60)
+    const sgRace = new Game("race-guard", {
+        mapName: "main",
+        teamMode: TeamMode.Squad,
+        botBattle: {
+            enabled: true,
+            roomCode: "RACE01",
+            factionCount: 2,
+            maxBotsPerFaction: 10,
+            battleMode: "normal",
+        },
+    });
+    const rt1 = sgRace.playerBarn.teams[0];
+    const rt2 = sgRace.playerBarn.teams[1];
+    const { group: rg1 } = sgRace.playerBarn.getGroupAndTeam({ playerCount: 1, groupHashToJoin: "", autoFill: false }, 1)!;
+    const { group: rg2 } = sgRace.playerBarn.getGroupAndTeam({ playerCount: 1, groupHashToJoin: "", autoFill: false }, 2)!;
+    sgRace.playerBarn.addTestPlayer({ name: "R1_A", pos: v2.create(200, 200), group: rg1, team: rt1 });
+    const rp2 = sgRace.playerBarn.addTestPlayer({ name: "R2_A", pos: v2.create(700, 700), group: rg2, team: rt2 });
+    sgRace.started = true;
+    sgRace.startedTime = 12;
+    sgRace.addJoinTokens([
+        { joinToken: "tok_race_f2", userId: null, ip: "127.0.0.1", factionId: 2, botRole: "rl" },
+    ], false);
+    rp2.kill({ damageType: GameConfig.DamageType.Gas, dir: v2.create(1, 0) });
+    assert.equal(sgRace.over, false, "Game must NOT end early while F2 still has unexpired joinTokens");
+
+    // Once pending token expires/is cleared, checkGameOver ends the match immediately
+    sgRace.joinTokens.delete("tok_race_f2");
+    sgRace.checkGameOver();
+    assert.equal(sgRace.over, true, "Game must end once no pending joinTokens remain for defeated faction");
+    assert.equal(sgRace.winningTeamId, 1);
+
+    // 13c2. force_stop immediately stops an active custom game
+    const sgStop = new Game("force-stop-test", {
+        mapName: "main",
+        teamMode: TeamMode.Squad,
+        botBattle: {
+            enabled: true,
+            roomCode: "STOP01",
+            factionCount: 2,
+            maxBotsPerFaction: 10,
+            battleMode: "normal",
+        },
+    });
+    applyCommanderActionToGame(sgStop, {
+        gameId: sgStop.id,
+        action: "force_stop",
+        commanderId: "system",
+    });
+    assert.equal(sgStop.stopped, true, "force_stop must stop game immediately");
+    assert.equal(sgStop.over, true, "force_stop must mark game over");
+
+    // 13d. handleSocketClose calls player.team?.checkPlayers() so team.allDeadOrDisconnected stays accurate
+    const sgDisc = new Game("disc-team-check", {
+        mapName: "main",
+        teamMode: TeamMode.Squad,
+        botBattle: {
+            enabled: true,
+            roomCode: "DISC01",
+            factionCount: 2,
+            maxBotsPerFaction: 10,
+            battleMode: "normal",
+        },
+    });
+    const dt1 = sgDisc.playerBarn.teams[0];
+    const { group: dg1 } = sgDisc.playerBarn.getGroupAndTeam({ playerCount: 1, groupHashToJoin: "", autoFill: false }, 1)!;
+    const dp1 = sgDisc.playerBarn.addTestPlayer({ name: "D1_A", pos: v2.create(200, 200), group: dg1, team: dt1 });
+    dp1.timeAlive = 30; // prevent despawn so we inspect team.allDeadOrDisconnected directly
+    const fakeSock = { getUserData: () => dp1.client, closed: () => true, close: () => {}, ip: () => "127.0.0.1", send: () => {} } as any;
+    assert.equal(dt1.allDeadOrDisconnected, false);
+    sgDisc.clientBarn.handleSocketClose(fakeSock);
+    assert.equal(dt1.allDeadOrDisconnected, true, "team.allDeadOrDisconnected must update on socket close");
+
+    mockApiServer.getLiveGames = origGetLive;
+    mockApiServer.commanderAction = origCmdAction;
+    lobby.missingPollsBeforeEnd = 15;
+}
+console.log("[PASS] All mid-match stability guards (Test 13) verified!");
 
 process.exit(0);

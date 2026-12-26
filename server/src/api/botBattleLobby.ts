@@ -14,7 +14,19 @@ export type BotBattleMapSize = "default" | "large";
 export const MAX_ROOM_BOTS = 120;
 export const RANKED_TEAM_BOTS = 60;
 export const MAX_PARTY_MEMBERS = 5;
+export const MATCH_CHECK_DURATION_MS = 10_000;
+export const DRAFT_DURATION_MS = 45_000;
+export const DRAFT_GRACE_MS = 2_000;
+export const REVEAL_DURATION_MS = 3_000;
+export const SURRENDER_COOLDOWN_MS = 120_000;
+export const SURRENDER_VOTE_DURATION_MS = 20_000;
 const RANKED_MAP_POOL = ["main", "woods", "desert", "savannah"];
+
+export function surrenderVotesRequired(activeCount: number): number {
+    const n = Math.max(1, Math.floor(activeCount));
+    if (n <= 2) return n;
+    return n - 1; // 3->2, 4->3, 5->4
+}
 
 export function maxAllowedBotsPerFaction(factionCount: number): number {
     const fc = Math.max(2, Math.min(5, Math.floor(Number(factionCount) || 2)));
@@ -38,6 +50,42 @@ export interface LobbyCommander {
     isHost: boolean;
     bots: LobbyBotSlot[];
     joinedAt: number;
+    draftLocked?: boolean;
+    draftQuota?: number;
+    inMatch?: boolean;
+}
+
+export interface FactionSurrenderVote {
+    factionId: number;
+    initiatorId: string;
+    initiatorName: string;
+    memberIds: string[];
+    votes: Map<string, "yes" | "no" | "pending">;
+    required: number;
+    total: number;
+    startedAt: number;
+    expiresAt: number;
+    timer: NodeJS.Timeout | null;
+}
+
+export interface LobbyDraftMeta {
+    startedAt: number;
+    endsAt: number;
+    durationSec: number;
+    revealStartedAt?: number;
+    revealEndsAt?: number;
+}
+
+export interface PendingMatchCheck {
+    id: string;
+    queueMode: QueueMode;
+    partyAId: string;
+    partyBId: string;
+    commanderIds: string[];
+    responses: Map<string, "pending" | "accepted" | "declined">;
+    createdAt: number;
+    expiresAt: number;
+    timer: NodeJS.Timeout | null;
 }
 
 export interface LobbyFaction {
@@ -54,6 +102,7 @@ export interface LobbyMatchInfo {
     winningTeamId: number;
     aliveCount: number;
     timeRunning: number;
+    missingPollCount?: number;
     factionStats: LiveFactionStats[];
     livingPlayers: LivePlayerData[];
 }
@@ -68,10 +117,17 @@ export interface LobbyRoom {
     factionCount: number;
     maxBotsPerFaction: number;
     hostId: string;
-    status: "lobby" | "starting" | "in_match" | "finished";
+    status: "lobby" | "drafting" | "revealing" | "starting" | "in_match" | "finished";
     factions: LobbyFaction[];
     commanders: Map<string, LobbyCommander>;
     match: LobbyMatchInfo | null;
+    draft: LobbyDraftMeta | null;
+    draftTimer?: NodeJS.Timeout | null;
+    revealTimer?: NodeJS.Timeout | null;
+    partyIds?: string[];
+    surrenderVotes?: Map<number, FactionSurrenderVote>;
+    surrenderCooldownUntil?: Map<number, number>;
+    surrenderedFactions?: Set<number>;
     createdAt: number;
     updatedAt: number;
 }
@@ -95,6 +151,7 @@ export interface LobbyRoomSnapshot {
     totalBots: number;
     playerCount: number;
     match: LobbyMatchInfo | null;
+    draft: LobbyDraftMeta | null;
     createdAt: number;
     updatedAt: number;
 }
@@ -120,14 +177,16 @@ export interface PartyMember {
     isLeader: boolean;
     bots: LobbyBotSlot[];
     joinedAt: number;
+    inMatch?: boolean;
 }
 
 export interface RankedParty {
     id: string;
     leaderId: string;
     queueMode: QueueMode;
-    status: "forming" | "searching" | "in_match";
+    status: "forming" | "searching" | "match_found" | "in_match";
     queueStartedAt: number | null;
+    pendingCheckId?: string | null;
     members: Map<string, PartyMember>;
     roomCode: string | null;
     createdAt: number;
@@ -233,11 +292,20 @@ export class BotBattleLobby {
     readonly rooms = new Map<string, LobbyRoom>();
     readonly onlineCommanders = new Map<string, OnlineCommander>();
     readonly parties = new Map<string, RankedParty>();
+    readonly pendingChecks = new Map<string, PendingMatchCheck>();
     readonly queues: Record<QueueMode, string[]> = {
         ranked_commander: [],
         casual_commander: [],
         casual_normal: [],
     };
+
+    matchCheckDurationMs = MATCH_CHECK_DURATION_MS;
+    draftDurationMs = DRAFT_DURATION_MS;
+    draftGraceMs = DRAFT_GRACE_MS;
+    revealDurationMs = REVEAL_DURATION_MS;
+    surrenderCooldownMs = SURRENDER_COOLDOWN_MS;
+    surrenderVoteDurationMs = SURRENDER_VOTE_DURATION_MS;
+    missingPollsBeforeEnd = 15;
     get rankedQueue(): string[] {
         return this.queues.ranked_commander;
     }
@@ -520,10 +588,14 @@ export class BotBattleLobby {
         if (foundParties.length === 0) return;
 
         for (const p of foundParties) {
+            if (p.pendingCheckId) {
+                this._cancelMatchCheck(p.pendingCheckId, "disconnected", commanderId);
+            }
             this._removeFromQueue(p.id);
-            if (p.status === "searching") {
+            if (p.status === "searching" || p.status === "match_found") {
                 p.status = "forming";
                 p.queueStartedAt = null;
+                p.pendingCheckId = null;
                 for (const m of p.members.values()) {
                     if (m.id !== commanderId) this._setCommanderStatus(m.id, "in_party");
                 }
@@ -585,28 +657,29 @@ export class BotBattleLobby {
         }
     }
 
-    async startRankedQueue(commanderId: string, overrideMode?: unknown): Promise<{ ok: true; matched: boolean; gameId?: string; queueMode?: QueueMode } | { error: string }> {
+    async startRankedQueue(commanderId: string, overrideMode?: unknown): Promise<{ ok: true; matched: boolean; checkId?: string; gameId?: string; queueMode?: QueueMode } | { error: string }> {
         const partyId = this.onlineCommanders.get(commanderId)?.partyId;
         const party = partyId ? this.parties.get(partyId) : undefined;
         if (!party) return { error: "party_not_found" };
         if (party.leaderId !== commanderId) return { error: "leader_only" };
-        if (party.status === "searching") return { ok: true, matched: false, queueMode: party.queueMode };
+        if (party.status === "searching" || party.status === "match_found") {
+            return { ok: true, matched: party.status === "match_found", checkId: party.pendingCheckId || undefined, queueMode: party.queueMode };
+        }
 
         if (overrideMode !== undefined) {
             party.queueMode = normalizeQueueMode(overrideMode);
         }
 
-        const quota = Math.floor(RANKED_TEAM_BOTS / Math.max(1, party.members.size));
         for (const m of party.members.values()) {
             if (!m.isLeader && !m.ready) return { error: "members_not_ready" };
-            const total = m.bots.reduce((s, b) => s + b.count, 0);
-            if (total !== quota) return { error: "incomplete_bot_squad" };
+            if (m.inMatch) return { error: "teammate_in_match" };
         }
 
         const qMode = party.queueMode;
         const q = this.queues[qMode];
         party.status = "searching";
         party.queueStartedAt = Date.now();
+        party.pendingCheckId = null;
         party.updatedAt = Date.now();
         this._removeFromQueue(party.id);
         q.push(party.id);
@@ -617,13 +690,17 @@ export class BotBattleLobby {
         this._broadcastPresence();
 
         const matched = await this.tryMatchQueue(qMode);
-        return { ok: true, matched: Boolean(matched), gameId: matched?.gameId, queueMode: qMode };
+        return { ok: true, matched: Boolean(matched), checkId: matched?.checkId, queueMode: qMode };
     }
 
     cancelRankedQueue(commanderId: string): { ok: true } | { error: string } {
         const partyId = this.onlineCommanders.get(commanderId)?.partyId;
         const party = partyId ? this.parties.get(partyId) : undefined;
         if (!party) return { error: "party_not_found" };
+        if (party.pendingCheckId) {
+            this._cancelMatchCheck(party.pendingCheckId, "declined", commanderId);
+            return { ok: true };
+        }
         this._removeFromQueue(party.id);
         if (party.status === "searching") {
             party.status = "forming";
@@ -638,11 +715,11 @@ export class BotBattleLobby {
         return { ok: true };
     }
 
-    async tryMatchRankedQueue(): Promise<{ gameId: string; roomCode: string; team1Count: number; team2Count: number } | null> {
+    async tryMatchRankedQueue(): Promise<{ checkId: string; queueMode: QueueMode; battleMode: BotBattleMode; matchType: "ranked" | "casual" } | null> {
         return await this.tryMatchQueue("ranked_commander");
     }
 
-    async tryMatchQueue(queueMode: QueueMode): Promise<{ gameId: string; roomCode: string; team1Count: number; team2Count: number; battleMode: BotBattleMode; matchType: "ranked" | "casual" } | null> {
+    async tryMatchQueue(queueMode: QueueMode): Promise<{ checkId: string; queueMode: QueueMode; battleMode: BotBattleMode; matchType: "ranked" | "casual" } | null> {
         const q = this.queues[queueMode];
         for (let i = q.length - 1; i >= 0; i--) {
             const p = this.parties.get(q[i]);
@@ -662,6 +739,173 @@ export class BotBattleLobby {
         const partyB = this.parties.get(idB);
         if (!partyA || !partyB) return null;
 
+        const check = this._createPendingMatchCheck(queueMode, partyA, partyB);
+        const matchType: "ranked" | "casual" = queueMode === "ranked_commander" ? "ranked" : "casual";
+        const battleMode: BotBattleMode = queueMode === "casual_normal" ? "normal" : "commander";
+        return { checkId: check.id, queueMode, battleMode, matchType };
+    }
+
+    private _createPendingMatchCheck(queueMode: QueueMode, partyA: RankedParty, partyB: RankedParty): PendingMatchCheck {
+        const now = Date.now();
+        const id = `chk_${randomUUID().slice(0, 8)}`;
+        const commanderIds = [...partyA.members.keys(), ...partyB.members.keys()];
+        const responses = new Map<string, "pending" | "accepted" | "declined">();
+        for (const cid of commanderIds) responses.set(cid, "pending");
+
+        const check: PendingMatchCheck = {
+            id,
+            queueMode,
+            partyAId: partyA.id,
+            partyBId: partyB.id,
+            commanderIds,
+            responses,
+            createdAt: now,
+            expiresAt: now + this.matchCheckDurationMs,
+            timer: null,
+        };
+        check.timer = setTimeout(() => {
+            this._cancelMatchCheck(id, "timeout");
+        }, this.matchCheckDurationMs);
+        check.timer.unref?.();
+
+        this.pendingChecks.set(id, check);
+        for (const p of [partyA, partyB]) {
+            p.status = "match_found";
+            p.pendingCheckId = id;
+            p.updatedAt = now;
+            this._broadcastPartyState(p);
+        }
+
+        const durationSec = Math.max(1, Math.round(this.matchCheckDurationMs / 1000));
+        for (const cid of commanderIds) {
+            this._sendToCommander(cid, {
+                type: "match_check_start",
+                checkId: id,
+                queueMode,
+                total: commanderIds.length,
+                accepted: 0,
+                expiresAt: check.expiresAt,
+                durationSec,
+            });
+        }
+        return check;
+    }
+
+    respondMatchCheck(
+        commanderId: string,
+        checkId: string | undefined,
+        accept: boolean,
+    ): { ok: true; status: "accepted" | "declined" | "drafting"; accepted?: number; total?: number; roomCode?: string } | { error: string } {
+        let check = checkId ? this.pendingChecks.get(checkId) : undefined;
+        if (!check) {
+            for (const c of this.pendingChecks.values()) {
+                if (c.responses.has(commanderId)) {
+                    check = c;
+                    break;
+                }
+            }
+        }
+        if (!check || !check.responses.has(commanderId)) {
+            return { error: "check_not_found" };
+        }
+        if (!accept) {
+            check.responses.set(commanderId, "declined");
+            this._cancelMatchCheck(check.id, "declined", commanderId);
+            return { ok: true, status: "declined" };
+        }
+
+        check.responses.set(commanderId, "accepted");
+        let accepted = 0;
+        for (const st of check.responses.values()) {
+            if (st === "accepted") accepted++;
+        }
+        const total = check.commanderIds.length;
+        for (const cid of check.commanderIds) {
+            this._sendToCommander(cid, {
+                type: "match_check_update",
+                checkId: check.id,
+                accepted,
+                total,
+                expiresAt: check.expiresAt,
+                myState: check.responses.get(cid) || "pending",
+            });
+        }
+
+        if (accepted >= total) {
+            if (check.timer) clearTimeout(check.timer);
+            check.timer = null;
+            this.pendingChecks.delete(check.id);
+            const room = this._beginRankedDraft(check);
+            if (!room) return { error: "draft_start_failed" };
+            return { ok: true, status: "drafting", accepted, total, roomCode: room.code };
+        }
+        return { ok: true, status: "accepted", accepted, total };
+    }
+
+    private _cancelMatchCheck(checkId: string, reason: "declined" | "timeout" | "disconnected", culpritId?: string) {
+        const check = this.pendingChecks.get(checkId);
+        if (!check) return;
+        if (check.timer) clearTimeout(check.timer);
+        check.timer = null;
+        this.pendingChecks.delete(checkId);
+
+        const partyA = this.parties.get(check.partyAId);
+        const partyB = this.parties.get(check.partyBId);
+        const now = Date.now();
+
+        const isPartyAtFault = (p: RankedParty): boolean => {
+            if (culpritId && p.members.has(culpritId)) return true;
+            for (const cid of p.members.keys()) {
+                const st = check.responses.get(cid);
+                if (reason === "timeout" && st !== "accepted") return true;
+                if (st === "declined") return true;
+            }
+            return false;
+        };
+
+        for (const p of [partyA, partyB]) {
+            if (!p) continue;
+            p.pendingCheckId = null;
+            const atFault = isPartyAtFault(p);
+            if (atFault) {
+                p.status = "forming";
+                p.queueStartedAt = null;
+                p.updatedAt = now;
+                for (const m of p.members.values()) {
+                    this._setCommanderStatus(m.id, "in_party");
+                    this._sendToCommander(m.id, {
+                        type: "match_check_cancelled",
+                        checkId,
+                        reason,
+                        requeued: false,
+                    });
+                }
+            } else {
+                p.status = "searching";
+                p.updatedAt = now;
+                this._removeFromQueue(p.id);
+                this.queues[check.queueMode].unshift(p.id);
+                for (const m of p.members.values()) {
+                    this._setCommanderStatus(m.id, "searching");
+                    this._sendToCommander(m.id, {
+                        type: "match_check_cancelled",
+                        checkId,
+                        reason,
+                        requeued: true,
+                    });
+                }
+            }
+            this._broadcastPartyState(p);
+        }
+        this._broadcastPresence();
+    }
+
+    private _beginRankedDraft(check: PendingMatchCheck): LobbyRoom | null {
+        const partyA = this.parties.get(check.partyAId);
+        const partyB = this.parties.get(check.partyBId);
+        if (!partyA || !partyB) return null;
+
+        const queueMode = check.queueMode;
         const matchType: "ranked" | "casual" = queueMode === "ranked_commander" ? "ranked" : "casual";
         const battleMode: BotBattleMode = queueMode === "casual_normal" ? "normal" : "commander";
         const roomTitle = queueMode === "ranked_commander"
@@ -677,7 +921,6 @@ export class BotBattleLobby {
         const addPartyToCommanders = (party: RankedParty, factionId: number) => {
             const quota = Math.floor(RANKED_TEAM_BOTS / Math.max(1, party.members.size));
             for (const m of party.members.values()) {
-                const balancedBots = normalizePartyLoadout(m.bots, quota);
                 commanders.set(m.id, {
                     id: m.id,
                     name: m.name,
@@ -686,8 +929,10 @@ export class BotBattleLobby {
                     factionId,
                     ready: true,
                     isHost: m.id === allLeaderId,
-                    bots: balancedBots,
+                    bots: [],
                     joinedAt: now,
+                    draftLocked: false,
+                    draftQuota: quota,
                 });
             }
         };
@@ -704,56 +949,29 @@ export class BotBattleLobby {
             factionCount: 2,
             maxBotsPerFaction: RANKED_TEAM_BOTS,
             hostId: allLeaderId,
-            status: "starting",
+            status: "drafting",
             factions: this._makeFactions(2, [
                 { id: 1, name: "Phe Đỏ", color: "#ef4444" },
                 { id: 2, name: "Phe Xanh", color: "#3b82f6" },
             ]),
             commanders,
             match: null,
+            draft: {
+                startedAt: now,
+                endsAt: now + this.draftDurationMs,
+                durationSec: Math.max(1, Math.round(this.draftDurationMs / 1000)),
+            },
+            draftTimer: null,
+            revealTimer: null,
+            partyIds: [partyA.id, partyB.id],
             createdAt: now,
             updatedAt: now,
         };
         this.rooms.set(code, room);
 
-        const { playerData, tokensByCommander } = this.buildDispatchPlan(room);
-        const res = await this._apiServer.createBotBattleGame({
-            region: [...this._apiServer.regions.keys()][0] || "local",
-            roomCode: room.code,
-            mapName: room.mapName,
-            mapSize: room.mapSize,
-            factionCount: 2,
-            maxBotsPerFaction: RANKED_TEAM_BOTS,
-            matchType,
-            battleMode,
-            factions: room.factions,
-            playerData,
-        });
-
-        if ("error" in res) {
-            this.rooms.delete(code);
-            partyA.status = "forming";
-            partyB.status = "forming";
-            this._broadcastPartyState(partyA);
-            this._broadcastPartyState(partyB);
-            return null;
-        }
-
-        room.status = "in_match";
-        room.match = {
-            gameId: res.gameId,
-            urls: res.urls,
-            startedAt: Date.now(),
-            over: false,
-            winningTeamId: 0,
-            aliveCount: playerData.length,
-            timeRunning: 0,
-            factionStats: [],
-            livingPlayers: [],
-        };
-
         for (const p of [partyA, partyB]) {
             p.status = "in_match";
+            p.pendingCheckId = null;
             p.roomCode = code;
             p.queueStartedAt = null;
             for (const m of p.members.values()) {
@@ -768,34 +986,779 @@ export class BotBattleLobby {
             }
         }
 
+        this._startDraftTimer(room);
         this._broadcastPresence();
-        this._broadcastToRoom(room, {
-            type: "match_found",
-            roomCode: room.code,
-            mapName: room.mapName,
-            battleMode: room.battleMode,
-            matchType: room.matchType,
-            room: this.serializeRoom(room),
+        this._broadcastDraftState(room);
+        return room;
+    }
+
+    private _startDraftTimer(room: LobbyRoom) {
+        if (room.draftTimer) clearTimeout(room.draftTimer);
+        room.draftTimer = setTimeout(() => {
+            void this._onDraftTimeout(room.code);
+        }, this.draftDurationMs + this.draftGraceMs);
+        room.draftTimer.unref?.();
+    }
+
+    private _clearRoomTimers(room: LobbyRoom) {
+        if (room.draftTimer) {
+            clearTimeout(room.draftTimer);
+            room.draftTimer = null;
+        }
+        if (room.revealTimer) {
+            clearTimeout(room.revealTimer);
+            room.revealTimer = null;
+        }
+        if (room.surrenderVotes) {
+            for (const v of room.surrenderVotes.values()) {
+                if (v.timer) clearTimeout(v.timer);
+            }
+            room.surrenderVotes.clear();
+        }
+    }
+
+    serializeDraftFor(room: LobbyRoom, viewerFactionId: number, revealAll = false) {
+        let lockedCommanders = 0;
+        const totalCommanders = room.commanders.size;
+        for (const c of room.commanders.values()) {
+            if (c.draftLocked) lockedCommanders++;
+        }
+
+        const factions = room.factions.map((f) => {
+            const cmds = [...room.commanders.values()].filter((c) => c.factionId === f.id);
+            const visible = revealAll || f.id === viewerFactionId;
+            const usedBots = visible
+                ? cmds.reduce((acc, c) => acc + c.bots.reduce((s, b) => s + b.count, 0), 0)
+                : 0;
+
+            return {
+                ...f,
+                hidden: !visible,
+                usedBots,
+                maxBots: room.maxBotsPerFaction,
+                commanders: cmds.map((c) => ({
+                    id: c.id,
+                    name: c.name,
+                    avatar: c.avatar,
+                    frame: c.frame,
+                    factionId: c.factionId,
+                    isHost: c.isHost,
+                    draftLocked: Boolean(c.draftLocked),
+                    draftQuota: c.draftQuota ?? room.maxBotsPerFaction,
+                    bots: visible ? c.bots : [],
+                    botCount: visible ? c.bots.reduce((s, b) => s + b.count, 0) : 0,
+                })),
+            };
         });
-        for (const [cmdId, tokens] of tokensByCommander.entries()) {
-            this._sendToCommander(cmdId, {
-                type: "match_start",
+
+        return {
+            code: room.code,
+            title: room.title,
+            mapName: room.mapName,
+            mapSize: room.mapSize,
+            matchType: room.matchType,
+            battleMode: room.battleMode,
+            status: room.status,
+            factionCount: room.factionCount,
+            maxBotsPerFaction: room.maxBotsPerFaction,
+            viewerFactionId,
+            revealed: revealAll,
+            draft: room.draft,
+            totalCommanders,
+            lockedCommanders,
+            factions,
+        };
+    }
+
+    private _broadcastDraftState(room: LobbyRoom) {
+        for (const meta of this._clients.values()) {
+            if (meta.roomCode !== room.code || !meta.commanderId) continue;
+            const cmd = room.commanders.get(meta.commanderId);
+            if (!cmd) continue;
+            this._sendJson(meta.ws, {
+                type: "draft_state",
+                draft: this.serializeDraftFor(room, cmd.factionId, room.status === "revealing"),
+            });
+        }
+    }
+
+    draftSetBots(
+        roomCode: string,
+        commanderId: string,
+        rawBots: unknown,
+    ): { ok: true; bots: LobbyBotSlot[]; maxAllowed: number } | { error: string; maxAllowed?: number } {
+        const room = this.rooms.get(roomCode.toUpperCase());
+        if (!room) return { error: "room_not_found" };
+        if (room.status !== "drafting") return { error: "not_in_draft" };
+        const cmd = room.commanders.get(commanderId);
+        if (!cmd) return { error: "commander_not_found" };
+        if (cmd.draftLocked) return { error: "already_locked" };
+
+        const clean = sanitizeBots(rawBots);
+        const requested = clean.reduce((sum, b) => sum + b.count, 0);
+        const isExactQuota = room.matchType === "ranked" || room.matchType === "casual";
+        const maxAllowed = isExactQuota
+            ? (cmd.draftQuota ?? RANKED_TEAM_BOTS)
+            : Math.max(0, room.maxBotsPerFaction - this.getFactionBotUsage(room, cmd.factionId, commanderId));
+
+        if (requested > maxAllowed) {
+            return { error: "faction_bot_cap_exceeded", maxAllowed };
+        }
+        cmd.bots = clean;
+        room.updatedAt = Date.now();
+        this._broadcastDraftState(room);
+        return { ok: true, bots: clean, maxAllowed };
+    }
+
+    async draftLock(
+        roomCode: string,
+        commanderId: string,
+        rawBots?: unknown,
+    ): Promise<{ ok: true; allLocked: boolean; status: LobbyRoom["status"] } | { error: string; required?: number; current?: number; maxAllowed?: number }> {
+        const room = this.rooms.get(roomCode.toUpperCase());
+        if (!room) return { error: "room_not_found" };
+        if (room.status !== "drafting") return { error: "not_in_draft" };
+        const cmd = room.commanders.get(commanderId);
+        if (!cmd) return { error: "commander_not_found" };
+        if (cmd.draftLocked) {
+            const allLocked = [...room.commanders.values()].every((c) => c.draftLocked);
+            return { ok: true, allLocked, status: room.status };
+        }
+
+        const isExactQuota = room.matchType === "ranked" || room.matchType === "casual";
+        const maxAllowed = isExactQuota
+            ? (cmd.draftQuota ?? RANKED_TEAM_BOTS)
+            : Math.max(0, room.maxBotsPerFaction - this.getFactionBotUsage(room, cmd.factionId, commanderId));
+
+        if (rawBots !== undefined) {
+            const clean = sanitizeBots(rawBots);
+            const reqCount = clean.reduce((s, b) => s + b.count, 0);
+            if (reqCount > maxAllowed) {
+                return { error: "faction_bot_cap_exceeded", maxAllowed };
+            }
+            cmd.bots = clean;
+        }
+
+        const total = cmd.bots.reduce((s, b) => s + b.count, 0);
+        if (isExactQuota) {
+            const required = cmd.draftQuota ?? RANKED_TEAM_BOTS;
+            if (total !== required) {
+                return { error: "incomplete_bot_squad", required, current: total };
+            }
+        } else {
+            if (total < 1) {
+                return { error: "need_at_least_one_bot" };
+            }
+            if (total > maxAllowed) {
+                return { error: "faction_bot_cap_exceeded", maxAllowed };
+            }
+        }
+
+        cmd.draftLocked = true;
+        room.updatedAt = Date.now();
+        this._broadcastDraftState(room);
+
+        const allLocked = [...room.commanders.values()].every((c) => c.draftLocked);
+        if (allLocked) {
+            await this._enterRevealAndLaunch(room);
+        }
+        return { ok: true, allLocked, status: room.status };
+    }
+
+    private async _onDraftTimeout(roomCode: string) {
+        const room = this.rooms.get(roomCode);
+        if (!room || room.status !== "drafting") return;
+        room.draftTimer = null;
+
+        const isExactQuota = room.matchType === "ranked" || room.matchType === "casual";
+        for (const cmd of room.commanders.values()) {
+            if (cmd.draftLocked) continue;
+            const total = cmd.bots.reduce((s, b) => s + b.count, 0);
+            if (isExactQuota) {
+                const quota = cmd.draftQuota ?? RANKED_TEAM_BOTS;
+                if (total > 0) {
+                    cmd.bots = normalizePartyLoadout(cmd.bots, quota);
+                    cmd.draftLocked = true;
+                }
+            } else if (total >= 1) {
+                cmd.draftLocked = true;
+            }
+        }
+
+        const activeFactions = new Set<number>();
+        for (const cmd of room.commanders.values()) {
+            const total = cmd.bots.reduce((s, b) => s + b.count, 0);
+            if (cmd.draftLocked && total > 0) activeFactions.add(cmd.factionId);
+        }
+        const allLocked = [...room.commanders.values()].every((c) => c.draftLocked);
+
+        if (allLocked && activeFactions.size >= 2) {
+            await this._enterRevealAndLaunch(room);
+        } else {
+            this._cancelDraft(room, "draft_timeout");
+        }
+    }
+
+    private _cancelDraft(room: LobbyRoom, reason: string, culpritId?: string) {
+        this._clearRoomTimers(room);
+        room.draft = null;
+
+        if (room.matchType === "custom") {
+            room.status = "lobby";
+            for (const c of room.commanders.values()) {
+                c.draftLocked = false;
+                if (!c.isHost) c.ready = false;
+            }
+            room.updatedAt = Date.now();
+            this._broadcastToRoom(room, {
+                type: "draft_cancelled",
                 roomCode: room.code,
-                gameId: res.gameId,
-                urls: res.urls,
-                protocolVersion: GameConfig.protocolVersion,
-                battleMode: room.battleMode,
-                tokens,
+                reason,
+                culpritId,
+                returnTo: "room",
+            });
+            this._broadcastRoomState(room);
+            return;
+        }
+
+        this._broadcastToRoom(room, {
+            type: "draft_cancelled",
+            roomCode: room.code,
+            reason,
+            culpritId,
+            returnTo: "ranked",
+        });
+        for (const meta of this._clients.values()) {
+            if (meta.roomCode === room.code) meta.roomCode = null;
+        }
+        for (const pid of room.partyIds || []) {
+            const p = this.parties.get(pid);
+            if (!p) continue;
+            p.status = "forming";
+            p.roomCode = null;
+            p.pendingCheckId = null;
+            p.updatedAt = Date.now();
+            for (const m of p.members.values()) {
+                this._setCommanderStatus(m.id, "in_party", { roomCode: null });
+            }
+            this._broadcastPartyState(p);
+        }
+        this.rooms.delete(room.code);
+        this._broadcastPresence();
+    }
+
+    private async _enterRevealAndLaunch(room: LobbyRoom) {
+        if (room.status !== "drafting") return;
+        if (room.draftTimer) {
+            clearTimeout(room.draftTimer);
+            room.draftTimer = null;
+        }
+        const now = Date.now();
+        const revealMs = Math.max(0, this.revealDurationMs);
+        room.status = "revealing";
+        room.draft = {
+            ...(room.draft || { startedAt: now, endsAt: now, durationSec: 45 }),
+            revealStartedAt: now,
+            revealEndsAt: now + revealMs,
+        };
+        room.updatedAt = now;
+
+        for (const meta of this._clients.values()) {
+            if (meta.roomCode !== room.code || !meta.commanderId) continue;
+            const cmd = room.commanders.get(meta.commanderId);
+            if (!cmd) continue;
+            this._sendJson(meta.ws, {
+                type: "draft_reveal",
+                revealDurationMs: revealMs,
+                draft: this.serializeDraftFor(room, cmd.factionId, true),
             });
         }
 
-        const team1Count = playerData.filter((p) => p.factionId === 1).length;
-        const team2Count = playerData.filter((p) => p.factionId === 2).length;
-        return { gameId: res.gameId, roomCode: room.code, team1Count, team2Count, battleMode, matchType };
+        const { playerData, tokensByCommander } = this.buildDispatchPlan(room);
+        const createPromise = this._apiServer.createBotBattleGame({
+            region: [...this._apiServer.regions.keys()][0] || "local",
+            roomCode: room.code,
+            mapName: room.mapName,
+            mapSize: room.mapSize,
+            factionCount: room.factionCount,
+            maxBotsPerFaction: room.maxBotsPerFaction,
+            matchType: room.matchType,
+            battleMode: room.battleMode,
+            factions: room.factions,
+            playerData,
+        });
+
+        const finalize = async () => {
+            room.revealTimer = null;
+            if (!this.rooms.has(room.code) || room.status !== "revealing") return;
+            const res = await createPromise;
+            if (!this.rooms.has(room.code) || room.status !== "revealing") return;
+            if ("error" in res) {
+                this._cancelDraft(room, res.error);
+                return;
+            }
+            room.status = "in_match";
+            room.draft = null;
+            room.surrenderVotes = new Map();
+            room.surrenderCooldownUntil = new Map();
+            room.surrenderedFactions = new Set();
+            for (const cmd of room.commanders.values()) {
+                cmd.inMatch = true;
+            }
+            for (const pid of room.partyIds || []) {
+                const p = this.parties.get(pid);
+                if (!p) continue;
+                for (const m of p.members.values()) {
+                    m.inMatch = true;
+                }
+                this._broadcastPartyState(p);
+            }
+            room.match = {
+                gameId: res.gameId,
+                urls: res.urls,
+                startedAt: Date.now(),
+                over: false,
+                winningTeamId: 0,
+                aliveCount: playerData.length,
+                timeRunning: 0,
+                missingPollCount: 0,
+                factionStats: [],
+                livingPlayers: [],
+            };
+            room.updatedAt = Date.now();
+
+            this._broadcastRoomState(room);
+            for (const [cmdId, tokens] of tokensByCommander.entries()) {
+                this._sendToCommander(cmdId, {
+                    type: "match_start",
+                    roomCode: room.code,
+                    gameId: res.gameId,
+                    urls: res.urls,
+                    protocolVersion: GameConfig.protocolVersion,
+                    battleMode: room.battleMode,
+                    room: this.serializeRoom(room),
+                    tokens,
+                });
+            }
+        };
+
+        if (revealMs === 0) {
+            await finalize();
+        } else {
+            room.revealTimer = setTimeout(() => {
+                void finalize();
+            }, revealMs);
+            room.revealTimer.unref?.();
+        }
+    }
+
+    /* ============================================================
+       SURRENDER VOTE (Team Majority + 120s Cooldown) & RETURN TO LOBBY
+       ============================================================ */
+    private _clearSurrenderVoteTimer(room: LobbyRoom, factionId: number) {
+        const v = room.surrenderVotes?.get(factionId);
+        if (v?.timer) {
+            clearTimeout(v.timer);
+            v.timer = null;
+        }
+        room.surrenderVotes?.delete(factionId);
+    }
+
+    private _broadcastSurrenderVote(room: LobbyRoom, vote: FactionSurrenderVote) {
+        let yesCount = 0;
+        let noCount = 0;
+        const votesArr: Array<{ commanderId: string; vote: "yes" | "no" | "pending" }> = [];
+        for (const id of vote.memberIds) {
+            const st = vote.votes.get(id) || "pending";
+            if (st === "yes") yesCount++;
+            else if (st === "no") noCount++;
+            votesArr.push({ commanderId: id, vote: st });
+        }
+        for (const cmd of room.commanders.values()) {
+            if (cmd.factionId !== vote.factionId) continue;
+            this._sendToCommander(cmd.id, {
+                type: "surrender_vote_update",
+                roomCode: room.code,
+                factionId: vote.factionId,
+                initiatorId: vote.initiatorId,
+                initiatorName: vote.initiatorName,
+                required: vote.required,
+                total: vote.total,
+                yesCount,
+                noCount,
+                myVote: vote.votes.get(cmd.id) || "pending",
+                votes: votesArr,
+                expiresAt: vote.expiresAt,
+                durationMs: Math.max(1000, vote.expiresAt - vote.startedAt),
+            });
+        }
+    }
+
+    async requestSurrender(
+        roomCode: string,
+        commanderId: string,
+    ): Promise<{ ok: true; immediate: boolean; required?: number; total?: number } | { error: string; remainingSec?: number }> {
+        const room = this.rooms.get(roomCode.toUpperCase());
+        if (!room) return { error: "room_not_found" };
+        if (room.status !== "in_match" || !room.match || room.match.over) {
+            return { error: "match_not_active" };
+        }
+        const cmd = room.commanders.get(commanderId);
+        if (!cmd) return { error: "commander_not_found" };
+        if (!room.surrenderedFactions) room.surrenderedFactions = new Set();
+        if (!room.surrenderVotes) room.surrenderVotes = new Map();
+        if (!room.surrenderCooldownUntil) room.surrenderCooldownUntil = new Map();
+
+        if (room.surrenderedFactions.has(cmd.factionId)) {
+            return { error: "already_surrendered" };
+        }
+
+        const active = [...room.commanders.values()].filter(
+            (c) => c.factionId === cmd.factionId && c.inMatch !== false,
+        );
+        if (active.length <= 1) {
+            await this._executeFactionSurrender(room, cmd.factionId, cmd.name);
+            return { ok: true, immediate: true, required: 1, total: 1 };
+        }
+
+        const existingVote = room.surrenderVotes.get(cmd.factionId);
+        if (existingVote) {
+            this._broadcastSurrenderVote(room, existingVote);
+            return { error: "surrender_vote_active" };
+        }
+
+        const now = Date.now();
+        const cooldownUntil = room.surrenderCooldownUntil.get(cmd.factionId) || 0;
+        if (now < cooldownUntil) {
+            return {
+                error: "surrender_cooldown",
+                remainingSec: Math.ceil((cooldownUntil - now) / 1000),
+            };
+        }
+
+        // Stamp 120s cooldown at the moment a vote starts
+        room.surrenderCooldownUntil.set(cmd.factionId, now + this.surrenderCooldownMs);
+
+        const required = surrenderVotesRequired(active.length);
+        const memberIds = active.map((c) => c.id);
+        const votes = new Map<string, "yes" | "no" | "pending">();
+        for (const id of memberIds) {
+            votes.set(id, id === commanderId ? "yes" : "pending");
+        }
+        const vote: FactionSurrenderVote = {
+            factionId: cmd.factionId,
+            initiatorId: commanderId,
+            initiatorName: cmd.name,
+            memberIds,
+            votes,
+            required,
+            total: active.length,
+            startedAt: now,
+            expiresAt: now + this.surrenderVoteDurationMs,
+            timer: null,
+        };
+        vote.timer = setTimeout(() => {
+            void this._resolveSurrenderVote(room.code, cmd.factionId, true);
+        }, this.surrenderVoteDurationMs);
+        vote.timer.unref?.();
+
+        room.surrenderVotes.set(cmd.factionId, vote);
+        this._broadcastSurrenderVote(room, vote);
+        return { ok: true, immediate: false, required, total: active.length };
+    }
+
+    async castSurrenderVote(
+        roomCode: string,
+        commanderId: string,
+        agree: boolean,
+    ): Promise<{ ok: true; yesCount: number; noCount: number; required: number; total: number } | { error: string }> {
+        const room = this.rooms.get(roomCode.toUpperCase());
+        if (!room) return { error: "room_not_found" };
+        const cmd = room.commanders.get(commanderId);
+        if (!cmd) return { error: "commander_not_found" };
+        const vote = room.surrenderVotes?.get(cmd.factionId);
+        if (!vote || !vote.votes.has(commanderId)) {
+            return { error: "no_active_surrender_vote" };
+        }
+        vote.votes.set(commanderId, agree ? "yes" : "no");
+
+        let yesCount = 0;
+        let noCount = 0;
+        for (const st of vote.votes.values()) {
+            if (st === "yes") yesCount++;
+            else if (st === "no") noCount++;
+        }
+        this._broadcastSurrenderVote(room, vote);
+
+        if (yesCount >= vote.required) {
+            await this._resolveSurrenderVote(room.code, cmd.factionId, false, "passed");
+        } else if (noCount > vote.total - vote.required) {
+            await this._resolveSurrenderVote(room.code, cmd.factionId, false, "rejected");
+        }
+        return { ok: true, yesCount, noCount, required: vote.required, total: vote.total };
+    }
+
+    private async _resolveSurrenderVote(
+        roomCode: string,
+        factionId: number,
+        isTimeout: boolean,
+        forcedOutcome?: "passed" | "rejected",
+    ) {
+        const room = this.rooms.get(roomCode);
+        const vote = room?.surrenderVotes?.get(factionId);
+        if (!room || !vote) return;
+        this._clearSurrenderVoteTimer(room, factionId);
+
+        let yesCount = 0;
+        for (const st of vote.votes.values()) {
+            if (st === "yes") yesCount++;
+        }
+        const passed = forcedOutcome === "passed" || (isTimeout && yesCount >= vote.required);
+        const reason = passed ? "passed" : (isTimeout ? "timeout" : "rejected");
+
+        for (const cmd of room.commanders.values()) {
+            if (cmd.factionId !== factionId) continue;
+            this._sendToCommander(cmd.id, {
+                type: "surrender_vote_result",
+                roomCode: room.code,
+                factionId,
+                passed,
+                reason,
+                yesCount,
+                required: vote.required,
+                total: vote.total,
+            });
+        }
+        if (passed) {
+            await this._executeFactionSurrender(room, factionId, vote.initiatorName);
+        }
+    }
+
+    private async _executeFactionSurrender(room: LobbyRoom, factionId: number, _initiatorName?: string) {
+        if (!room.surrenderedFactions) room.surrenderedFactions = new Set();
+        if (room.surrenderedFactions.has(factionId)) return;
+        room.surrenderedFactions.add(factionId);
+        this._clearSurrenderVoteTimer(room, factionId);
+
+        if (room.match?.gameId) {
+            await this._apiServer.commanderAction({
+                gameId: room.match.gameId,
+                action: "surrender_faction",
+                commanderId: "system",
+                factionId,
+            });
+        }
+
+        const factionMeta = room.factions.find((f) => f.id === factionId);
+        this._broadcastToRoom(room, {
+            type: "chat",
+            from: "Hệ thống",
+            commanderId: "system",
+            factionId,
+            text: `${factionMeta?.name || `Phe ${factionId}`} đã đầu hàng! Toàn bộ bot của phe đã rút khỏi trận.`,
+            ts: Date.now(),
+        });
+
+        const isMatchmade = room.matchType === "ranked" || room.matchType === "casual";
+        const returnTo = isMatchmade ? "ranked" : "room";
+        const touchedParties = new Set<RankedParty>();
+
+        for (const cmd of room.commanders.values()) {
+            if (cmd.factionId !== factionId) continue;
+            cmd.inMatch = false;
+
+            if (isMatchmade) {
+                for (const meta of this._clients.values()) {
+                    if (meta.commanderId === cmd.id && meta.roomCode === room.code) {
+                        meta.roomCode = null;
+                    }
+                }
+                const pId = this.onlineCommanders.get(cmd.id)?.partyId;
+                const party = pId ? this.parties.get(pId) : undefined;
+                if (party) {
+                    const pm = party.members.get(cmd.id);
+                    if (pm) pm.inMatch = false;
+                    touchedParties.add(party);
+                    this._setCommanderStatus(cmd.id, "in_party", { roomCode: null });
+                } else {
+                    this._setCommanderStatus(cmd.id, "online", { roomCode: null });
+                }
+            }
+
+            this._sendToCommander(cmd.id, {
+                type: "faction_surrendered",
+                roomCode: room.code,
+                factionId,
+                returnTo,
+                room: isMatchmade ? null : this.serializeRoom(room),
+            });
+        }
+
+        for (const p of touchedParties) {
+            if (![...p.members.values()].some((m) => m.inMatch)) {
+                p.status = "forming";
+                p.roomCode = null;
+                p.updatedAt = Date.now();
+            }
+            this._broadcastPartyState(p);
+        }
+
+        room.updatedAt = Date.now();
+        this._broadcastRoomState(room);
+        this._broadcastPresence();
+    }
+
+    returnToWaitingRoom(roomCode: string, commanderId: string): { ok: true; returnTo: "ranked" | "room" } | { error: string } {
+        const room = this.rooms.get(roomCode.toUpperCase());
+        if (!room) {
+            const pId = this.onlineCommanders.get(commanderId)?.partyId;
+            const party = pId ? this.parties.get(pId) : undefined;
+            if (party) {
+                const pm = party.members.get(commanderId);
+                if (pm) pm.inMatch = false;
+                if (![...party.members.values()].some((m) => m.inMatch)) {
+                    party.status = "forming";
+                    party.roomCode = null;
+                }
+                this._setCommanderStatus(commanderId, "in_party", { roomCode: null });
+                this._broadcastPartyState(party);
+                this._broadcastPresence();
+            }
+            return { ok: true, returnTo: "ranked" };
+        }
+
+        const cmd = room.commanders.get(commanderId);
+        if (cmd) cmd.inMatch = false;
+        const isMatchmade = room.matchType === "ranked" || room.matchType === "casual";
+
+        if (isMatchmade) {
+            for (const meta of this._clients.values()) {
+                if (meta.commanderId === commanderId && meta.roomCode === room.code) {
+                    meta.roomCode = null;
+                }
+            }
+            const pId = this.onlineCommanders.get(commanderId)?.partyId;
+            const party = pId ? this.parties.get(pId) : undefined;
+            if (party) {
+                const pm = party.members.get(commanderId);
+                if (pm) pm.inMatch = false;
+                if (![...party.members.values()].some((m) => m.inMatch)) {
+                    party.status = "forming";
+                    party.roomCode = null;
+                    party.updatedAt = Date.now();
+                }
+                this._setCommanderStatus(commanderId, "in_party", { roomCode: null });
+                this._broadcastPartyState(party);
+            } else {
+                this._setCommanderStatus(commanderId, "online", { roomCode: null });
+            }
+            this._broadcastPresence();
+            return { ok: true, returnTo: "ranked" };
+        }
+
+        // Custom: keep commander in room and keep room socket attached
+        const allOut = [...room.commanders.values()].every((c) => !c.inMatch);
+        if (room.status === "finished" || allOut) {
+            if (room.match && !room.match.over && room.match.gameId) {
+                void this._apiServer.commanderAction({
+                    gameId: room.match.gameId,
+                    action: "force_stop",
+                    commanderId: "system",
+                });
+            }
+            this._clearRoomTimers(room);
+            room.status = "lobby";
+            room.match = null;
+            for (const c of room.commanders.values()) {
+                c.inMatch = false;
+                if (!c.isHost) c.ready = false;
+            }
+        }
+        room.updatedAt = Date.now();
+        this._broadcastRoomState(room);
+        return { ok: true, returnTo: "room" };
+    }
+
+    private _hasConnectedClient(commanderId: string): boolean {
+        for (const c of this._clients.values()) {
+            if (c.commanderId === commanderId) return true;
+        }
+        return false;
+    }
+
+    reattachCommanderToMatch(ws: any, meta: WsConnectionMeta, commanderId: string, preferredRoomCode?: string): LobbyRoom | null {
+        const cleanCode = preferredRoomCode ? String(preferredRoomCode).toUpperCase() : "";
+        let target: LobbyRoom | undefined;
+        if (cleanCode) {
+            const candidate = this.rooms.get(cleanCode);
+            if (candidate && candidate.commanders.has(commanderId) && (candidate.status === "in_match" || candidate.status === "finished")) {
+                target = candidate;
+            }
+        }
+        if (!target) {
+            for (const r of this.rooms.values()) {
+                if (r.commanders.has(commanderId) && (r.status === "in_match" || r.status === "finished")) {
+                    target = r;
+                    break;
+                }
+            }
+        }
+        if (!target) return null;
+        meta.roomCode = target.code;
+        meta.partyId = this.onlineCommanders.get(commanderId)?.partyId ?? meta.partyId;
+        if (target.match?.gameId) {
+            meta.sentLayoutGames.delete(target.match.gameId);
+        }
+        this._sendJson(ws, {
+            type: "room_state",
+            room: this.serializeRoom(target),
+        });
+        return target;
+    }
+
+    private _onMatchOverCleanup(room: LobbyRoom) {
+        this._clearRoomTimers(room);
+        for (const cmd of room.commanders.values()) {
+            cmd.inMatch = false;
+        }
+        const offlineIds = [...room.commanders.keys()].filter((cid) => !this._hasConnectedClient(cid));
+        if (room.matchType === "ranked" || room.matchType === "casual") {
+            for (const pid of room.partyIds || []) {
+                const p = this.parties.get(pid);
+                if (!p) continue;
+                for (const m of p.members.values()) {
+                    m.inMatch = false;
+                    this._setCommanderStatus(m.id, "in_party", { roomCode: null });
+                }
+                p.status = "forming";
+                p.roomCode = null;
+                p.updatedAt = Date.now();
+                this._broadcastPartyState(p);
+            }
+        }
+        for (const cid of offlineIds) {
+            this.leaveParty(cid);
+            if (room.matchType === "custom") {
+                room.commanders.delete(cid);
+            }
+            this.onlineCommanders.delete(cid);
+        }
+        if (room.matchType === "custom" && offlineIds.length > 0) {
+            if (room.commanders.size === 0) {
+                this.rooms.delete(room.code);
+            } else if (!room.commanders.has(room.hostId)) {
+                const nextHost = [...room.commanders.values()][0];
+                nextHost.isHost = true;
+                nextHost.ready = true;
+                room.hostId = nextHost.id;
+            }
+        }
+        this._broadcastPresence();
     }
 
     serializeParty(party: RankedParty) {
         const quota = Math.floor(RANKED_TEAM_BOTS / Math.max(1, party.members.size));
+        const members = [...party.members.values()].map((m) => ({ ...m, inMatch: Boolean(m.inMatch) }));
         return {
             id: party.id,
             leaderId: party.leaderId,
@@ -806,7 +1769,8 @@ export class BotBattleLobby {
             teamBotsTotal: RANKED_TEAM_BOTS,
             maxMembers: MAX_PARTY_MEMBERS,
             botsPerPlayer: quota,
-            members: [...party.members.values()],
+            anyMemberInMatch: members.some((m) => m.inMatch),
+            members,
         };
     }
 
@@ -889,6 +1853,9 @@ export class BotBattleLobby {
             factions: this._makeFactions(factionCount),
             commanders: new Map([[commanderId, commander]]),
             match: null,
+            draft: null,
+            draftTimer: null,
+            revealTimer: null,
             createdAt: now,
             updatedAt: now,
         };
@@ -1134,15 +2101,27 @@ export class BotBattleLobby {
             this._setCommanderStatus(commanderId, "online", { roomCode: null });
             return;
         }
+        const wasDraftOrReveal = room.status === "drafting" || room.status === "revealing";
         room.commanders.delete(commanderId);
-        if ((room.matchType === "ranked" || room.matchType === "casual") && room.status === "in_match") {
-            // Leaving a matchmade game mid-match also cleanly removes the player from the old party
+        if ((room.matchType === "ranked" || room.matchType === "casual") && (room.status === "in_match" || wasDraftOrReveal)) {
             this.leaveParty(commanderId);
         }
         this._setCommanderStatus(commanderId, this.onlineCommanders.get(commanderId)?.partyId ? "in_party" : "online", { roomCode: null });
         this._sendToCommander(commanderId, { type: "room_left", roomCode: room.code });
         if (room.commanders.size === 0) {
+            if (room.match && !room.match.over && room.match.gameId) {
+                void this._apiServer.commanderAction({
+                    gameId: room.match.gameId,
+                    action: "force_stop",
+                    commanderId: "system",
+                });
+            }
+            this._clearRoomTimers(room);
             this.rooms.delete(room.code);
+            return;
+        }
+        if (wasDraftOrReveal) {
+            this._cancelDraft(room, "player_left", commanderId);
             return;
         }
         if (room.hostId === commanderId) {
@@ -1254,26 +2233,20 @@ export class BotBattleLobby {
         return { playerData, tokensByCommander };
     }
 
-    async startMatch(roomCode: string, actorId: string): Promise<{ ok: true; gameId: string } | { error: string }> {
+    async startMatch(roomCode: string, actorId: string): Promise<{ ok: true; status: "drafting"; roomCode: string } | { error: string }> {
         const room = this.rooms.get(roomCode.toUpperCase());
         if (!room) return { error: "room_not_found" };
         if (room.hostId !== actorId) return { error: "host_only" };
-        if (room.status === "starting" || room.status === "in_match") return { error: "match_in_progress" };
+        if (room.status === "drafting" || room.status === "revealing" || room.status === "starting" || room.status === "in_match") {
+            return { error: "match_in_progress" };
+        }
 
         const activeFactions = new Set<number>();
-        let totalBots = 0;
         for (const cmd of room.commanders.values()) {
-            const cnt = cmd.bots.reduce((s, b) => s + b.count, 0);
-            if (cnt > 0) {
-                activeFactions.add(cmd.factionId);
-                totalBots += cnt;
-            }
+            activeFactions.add(cmd.factionId);
         }
-        if (activeFactions.size < 2 || totalBots < 2) {
-            return { error: "need_at_least_two_factions_with_bots" };
-        }
-        if (totalBots > MAX_ROOM_BOTS) {
-            return { error: "room_bot_cap_exceeded" };
+        if (activeFactions.size < 2) {
+            return { error: "need_at_least_two_factions" };
         }
         for (const cmd of room.commanders.values()) {
             if (!cmd.isHost && !cmd.ready) {
@@ -1281,58 +2254,24 @@ export class BotBattleLobby {
             }
         }
 
-        room.status = "starting";
-        room.updatedAt = Date.now();
-        this._broadcastRoomState(room);
-
-        const { playerData, tokensByCommander } = this.buildDispatchPlan(room);
-        const res = await this._apiServer.createBotBattleGame({
-            region: [...this._apiServer.regions.keys()][0] || "local",
-            roomCode: room.code,
-            mapName: room.mapName,
-            mapSize: room.mapSize,
-            factionCount: room.factionCount,
-            maxBotsPerFaction: room.maxBotsPerFaction,
-            matchType: room.matchType,
-            battleMode: room.battleMode,
-            factions: room.factions,
-            playerData,
-        });
-
-        if ("error" in res) {
-            room.status = "lobby";
-            room.updatedAt = Date.now();
-            this._broadcastRoomState(room);
-            return { error: res.error };
+        const now = Date.now();
+        for (const cmd of room.commanders.values()) {
+            cmd.draftLocked = false;
+            cmd.draftQuota = room.maxBotsPerFaction;
         }
-
-        room.status = "in_match";
-        room.match = {
-            gameId: res.gameId,
-            urls: res.urls,
-            startedAt: Date.now(),
-            over: false,
-            winningTeamId: 0,
-            aliveCount: playerData.length,
-            timeRunning: 0,
-            factionStats: [],
-            livingPlayers: [],
+        room.status = "drafting";
+        room.match = null;
+        room.draft = {
+            startedAt: now,
+            endsAt: now + this.draftDurationMs,
+            durationSec: Math.max(1, Math.round(this.draftDurationMs / 1000)),
         };
-        room.updatedAt = Date.now();
+        room.updatedAt = now;
 
+        this._startDraftTimer(room);
         this._broadcastRoomState(room);
-        for (const [cmdId, tokens] of tokensByCommander.entries()) {
-            this._sendToCommander(cmdId, {
-                type: "match_start",
-                roomCode: room.code,
-                gameId: res.gameId,
-                urls: res.urls,
-                protocolVersion: GameConfig.protocolVersion,
-                battleMode: room.battleMode,
-                tokens,
-            });
-        }
-        return { ok: true, gameId: res.gameId };
+        this._broadcastDraftState(room);
+        return { ok: true, status: "drafting", roomCode: room.code };
     }
 
     async spectateRoom(roomCode: string, opts?: { commanderId?: string; playerId?: number }) {
@@ -1358,6 +2297,9 @@ export class BotBattleLobby {
         this._pollBusy = true;
         try {
             const live = await this._apiServer.getLiveGames();
+            if ((live as any).ok === false) {
+                return;
+            }
             const byId = new Map<string, any>();
             for (const g of live.games || []) {
                 if (g.gameId) byId.set(g.gameId, g);
@@ -1367,21 +2309,27 @@ export class BotBattleLobby {
                 const match = room.match!;
                 const liveGame = byId.get(match.gameId);
                 if (!liveGame) {
-                    if (Date.now() - match.startedAt > 10000 && !match.over) {
-                        match.over = true;
-                        room.status = "finished";
-                        room.updatedAt = Date.now();
-                        this._broadcastToRoom(room, {
-                            type: "match_over",
-                            roomCode: room.code,
-                            winningTeamId: match.winningTeamId,
-                            factionStats: match.factionStats,
-                            livingPlayers: match.livingPlayers,
-                        });
-                        this._broadcastRoomState(room);
+                    if (Date.now() - match.startedAt > 15000 && !match.over) {
+                        match.missingPollCount = (match.missingPollCount || 0) + 1;
+                        if (match.missingPollCount >= this.missingPollsBeforeEnd) {
+                            match.over = true;
+                            room.status = "finished";
+                            room.updatedAt = Date.now();
+                            this._onMatchOverCleanup(room);
+                            this._broadcastToRoom(room, {
+                                type: "match_over",
+                                roomCode: room.code,
+                                winningTeamId: match.winningTeamId,
+                                factionStats: match.factionStats,
+                                livingPlayers: match.livingPlayers,
+                            });
+                            this._broadcastRoomState(room);
+                        }
                     }
                     continue;
                 }
+
+                match.missingPollCount = 0;
 
                 match.aliveCount = Number(liveGame.aliveCount ?? match.aliveCount);
                 match.timeRunning = Number(liveGame.timeRunning ?? match.timeRunning);
@@ -1393,6 +2341,7 @@ export class BotBattleLobby {
                     match.over = true;
                     room.status = "finished";
                     room.updatedAt = Date.now();
+                    this._onMatchOverCleanup(room);
                     this._broadcastToRoom(room, {
                         type: "match_over",
                         roomCode: room.code,
@@ -1466,6 +2415,7 @@ export class BotBattleLobby {
             totalBots,
             playerCount: room.commanders.size,
             match: safeMatch,
+            draft: room.draft,
             createdAt: room.createdAt,
             updatedAt: room.updatedAt,
         };
@@ -1643,6 +2593,15 @@ export class BotBattleLobby {
                                     commander: rec,
                                     online: this.listOnlineCommanders(),
                                 });
+                                this.reattachCommanderToMatch(ws, meta, rec.id);
+                                break;
+                            }
+                            case "reattach_room": {
+                                const cid = sanitizeText(msg.commanderId, 64, meta.commanderId || "");
+                                if (!cid) return;
+                                if (!meta.commanderId) meta.commanderId = cid;
+                                const code = sanitizeText(msg.roomCode, 16);
+                                this.reattachCommanderToMatch(ws, meta, cid, code);
                                 break;
                             }
                             case "friend_request": {
@@ -1758,6 +2717,48 @@ export class BotBattleLobby {
                                 this.cancelRankedQueue(meta.commanderId);
                                 break;
                             }
+                            case "match_check_respond": {
+                                if (!meta.commanderId) return;
+                                const res = this.respondMatchCheck(meta.commanderId, msg.checkId, Boolean(msg.accept));
+                                if ("error" in res) this._sendJson(ws, { type: "error", error: res.error });
+                                break;
+                            }
+                            case "draft_set_bots": {
+                                if (!meta.roomCode || !meta.commanderId) return;
+                                const res = this.draftSetBots(meta.roomCode, meta.commanderId, msg.bots);
+                                if ("error" in res) this._sendJson(ws, { type: "error", error: res.error, maxAllowed: res.maxAllowed });
+                                break;
+                            }
+                            case "draft_lock": {
+                                if (!meta.roomCode || !meta.commanderId) return;
+                                const res = await this.draftLock(meta.roomCode, meta.commanderId, msg.bots);
+                                if ("error" in res) this._sendJson(ws, { type: "error", error: res.error, maxAllowed: res.maxAllowed, required: res.required, current: res.current });
+                                break;
+                            }
+                            case "draft_chat": {
+                                if (!meta.roomCode || !meta.commanderId) return;
+                                const room = this.rooms.get(meta.roomCode);
+                                const cmd = room?.commanders.get(meta.commanderId);
+                                if (!room || !cmd) return;
+                                const text = sanitizeText(msg.text, 240);
+                                if (!text) return;
+                                const chatPayload = {
+                                    type: "draft_chat",
+                                    from: cmd.name,
+                                    commanderId: cmd.id,
+                                    factionId: cmd.factionId,
+                                    text,
+                                    ts: Date.now(),
+                                };
+                                for (const other of this._clients.values()) {
+                                    if (other.roomCode !== room.code || !other.commanderId) continue;
+                                    const otherCmd = room.commanders.get(other.commanderId);
+                                    if (otherCmd && otherCmd.factionId === cmd.factionId) {
+                                        this._sendJson(other.ws, chatPayload);
+                                    }
+                                }
+                                break;
+                            }
                             case "join_room": {
                                 const code = sanitizeText(msg.roomCode, 16).toUpperCase();
                                 const room = this.rooms.get(code);
@@ -1787,6 +2788,24 @@ export class BotBattleLobby {
                                     type: "room_state",
                                     room: this.serializeRoom(room),
                                 });
+                                if (room.status === "drafting") {
+                                    const viewer = room.commanders.get(meta.commanderId);
+                                    if (viewer) {
+                                        this._sendJson(ws, {
+                                            type: "draft_state",
+                                            draft: this.serializeDraftFor(room, viewer.factionId, false),
+                                        });
+                                    }
+                                } else if (room.status === "revealing") {
+                                    const viewer = room.commanders.get(meta.commanderId);
+                                    if (viewer) {
+                                        this._sendJson(ws, {
+                                            type: "draft_reveal",
+                                            revealDurationMs: Math.max(0, (room.draft?.revealEndsAt || Date.now()) - Date.now()),
+                                            draft: this.serializeDraftFor(room, viewer.factionId, true),
+                                        });
+                                    }
+                                }
                                 break;
                             }
                             case "update_config": {
@@ -1855,23 +2874,34 @@ export class BotBattleLobby {
                                 meta.roomCode = null;
                                 break;
                             }
-                            case "resign_match": {
-                                if (meta.roomCode && meta.commanderId) {
-                                    const room = this.rooms.get(meta.roomCode);
-                                    const cmd = room?.commanders.get(meta.commanderId);
-                                    if (room && cmd) {
-                                        this._broadcastToRoom(room, {
-                                            type: "chat",
-                                            from: "Hệ thống",
-                                            commanderId: "system",
-                                            factionId: cmd.factionId,
-                                            text: `${cmd.name} đã đầu hàng và thoát trận.`,
-                                            ts: Date.now(),
-                                        });
-                                    }
-                                    this.leaveRoom(meta.roomCode, meta.commanderId);
+                            case "resign_match":
+                            case "surrender_start": {
+                                if (!meta.roomCode || !meta.commanderId) return;
+                                const res = await this.requestSurrender(meta.roomCode, meta.commanderId);
+                                if ("error" in res) {
+                                    this._sendJson(ws, {
+                                        type: "error",
+                                        error: res.error,
+                                        remainingSec: res.remainingSec,
+                                    });
                                 }
-                                meta.roomCode = null;
+                                break;
+                            }
+                            case "surrender_vote": {
+                                if (!meta.roomCode || !meta.commanderId) return;
+                                const res = await this.castSurrenderVote(meta.roomCode, meta.commanderId, Boolean(msg.agree));
+                                if ("error" in res) {
+                                    this._sendJson(ws, { type: "error", error: res.error });
+                                }
+                                break;
+                            }
+                            case "return_to_waiting_room": {
+                                if (!meta.commanderId) return;
+                                const code = meta.roomCode || sanitizeText(msg.roomCode, 16);
+                                const res = this.returnToWaitingRoom(code, meta.commanderId);
+                                if (res && "ok" in res && res.returnTo === "ranked") {
+                                    meta.roomCode = null;
+                                }
                                 break;
                             }
                             case "commander_deploy": {
@@ -1971,13 +3001,23 @@ export class BotBattleLobby {
                         if (meta?.commanderId) {
                             const stillConnected = [...this._clients.values()].some((c) => c.commanderId === meta.commanderId);
                             if (!stillConnected) {
-                                // Cleanly eject disconnected player from any active room & party (eliminates ghost teammates!)
-                                if (meta.roomCode) {
-                                    this.leaveRoom(meta.roomCode, meta.commanderId);
+                                const activeRoom = meta.roomCode ? this.rooms.get(meta.roomCode) : undefined;
+                                const inActiveMatch = Boolean(
+                                    activeRoom
+                                    && activeRoom.status === "in_match"
+                                    && activeRoom.match
+                                    && !activeRoom.match.over
+                                    && activeRoom.commanders.has(meta.commanderId),
+                                );
+                                if (!inActiveMatch) {
+                                    // Cleanly eject disconnected player from any active room & party (eliminates ghost teammates!)
+                                    if (meta.roomCode) {
+                                        this.leaveRoom(meta.roomCode, meta.commanderId);
+                                    }
+                                    this.leaveParty(meta.commanderId);
+                                    this.onlineCommanders.delete(meta.commanderId);
+                                    this._broadcastPresence();
                                 }
-                                this.leaveParty(meta.commanderId);
-                                this.onlineCommanders.delete(meta.commanderId);
-                                this._broadcastPresence();
                             }
                         }
                     },
