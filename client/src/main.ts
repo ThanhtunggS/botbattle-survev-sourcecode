@@ -901,7 +901,8 @@ export class Application {
                 ? `
                     html, body { background: #08121e !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
                     #start-menu-wrapper, #start-main, #start-bottom-left, #start-bottom-middle, #start-bottom-right,
-                    #start-top-left, #start-top-right, #ui-stats, #ui-big-map-wrapper, #ui-game-menu,
+                    #start-top-left, #start-top-right, #ui-stats, #ui-map-wrapper, #ui-big-map-wrapper, #ui-game-menu,
+                    #ui-team, #ui-team-indicators,
                     #ui-server-perf-panel, #modal-notification, #modal-refresh, #modal-ip-banned,
                     #ui-emotes, #ui-team-pings, #ui-ai-spectate-hud, #ai-spectate-canvas {
                         display: none !important;
@@ -952,6 +953,48 @@ export class Application {
                     cmdWin.__cmdVisible = Boolean(msg.visible);
                 } else if (msg.type === "cmd_focus_game") {
                     window.focus();
+                } else if (msg.type === "cmd_preserve_move_keys" && this.input) {
+                    const keys = Array.isArray(msg.keys)
+                        ? msg.keys.map(Number).filter((n: number) => Number.isFinite(n) && n > 0)
+                        : [];
+                    (
+                        window as unknown as {
+                            __warGenPreserveKeys?: { keys: number[]; until: number };
+                        }
+                    ).__warGenPreserveKeys = {
+                        keys,
+                        until: Date.now() + 450,
+                    };
+                    for (const kc of keys) {
+                        this.input.keys[kc] = true;
+                        this.input.keysOld[kc] = true;
+                    }
+                } else if (msg.type === "cmd_forward_key" && this.input) {
+                    const kc = Number(msg.keyCode);
+                    if (Number.isFinite(kc) && kc > 0) {
+                        const down = Boolean(msg.down);
+                        this.input.keys[kc] = down;
+                        const preserve = (
+                            window as unknown as {
+                                __warGenPreserveKeys?: { keys: number[]; until: number };
+                            }
+                        ).__warGenPreserveKeys;
+                        if (preserve && Array.isArray(preserve.keys)) {
+                            if (!down) {
+                                preserve.keys = preserve.keys.filter((k) => k !== kc);
+                            } else if (!preserve.keys.includes(kc)) {
+                                preserve.keys.push(kc);
+                            }
+                        }
+                    }
+                } else if (msg.type === "cmd_clear_keys" && this.input) {
+                    (
+                        window as unknown as {
+                            __warGenPreserveKeys?: { keys: number[]; until: number };
+                        }
+                    ).__warGenPreserveKeys = undefined;
+                    this.input.keys = {};
+                    this.input.keysOld = {};
                 } else if (msg.type === "cmd_apply_keybinds" && msg.keybinds && typeof msg.keybinds === "object") {
                     const kb = msg.keybinds as Record<string, { type: number; code: number } | null>;
                     cmdWin.__warGenCustomBinds = kb;

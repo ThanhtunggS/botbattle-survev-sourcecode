@@ -586,7 +586,9 @@ export class Client {
         }
 
         if (player.group && (player.groupStatusDirty || updateMsg.activePlayerIdDirty)) {
-            const teamPlayers = player.group.players;
+            const teamPlayers = [...player.group.players]
+                .sort((a, b) => a.__id - b.__id)
+                .slice(0, 250);
 
             let statuses: GroupStatus[] = [];
             for (const p of teamPlayers) {

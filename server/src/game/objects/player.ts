@@ -531,15 +531,13 @@ export class PlayerBarn {
             if (!team) {
                 team = this.addTeam(factionId);
             }
-            // Keep sub-groups <= 4 players to avoid web-client crash while ALL players
-            // in the same Faction share the exact same Team (teamId = factionId)
+            // Unify the ENTIRE Faction into a single Team & single Group (NO Squad-4 splitting!)
             const subGroups = team.getGroups();
-            let group = subGroups.find(
-                (g) => g.players.length < 4 && !g.allDeadOrDisconnected,
-            );
+            let group = subGroups[0];
             if (!group) {
                 group = this.addGroup(false);
             }
+            group.maxPlayers = Math.max(250, this.game.maxAllowedPlayers || 250);
             groupData.groupHashToJoin = group.hash;
             return { group, team };
         }

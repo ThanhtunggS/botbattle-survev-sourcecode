@@ -204,8 +204,19 @@ export class GameModeManager {
                 return player.group!.players;
             case GameMode.Faction:
                 return this.game.playerBarn.players;
-            case GameMode.BotBattle:
-                return this.game.playerBarn.players.slice(0, 250);
+            case GameMode.BotBattle: {
+                // Match client updatePlayerStatus(): on non-faction maps (main/woods/desert/savannah),
+                // client compares playerStatus against team.playerIds (sorted ascending by __id).
+                if (this.game.map.factionMode) {
+                    return [...this.game.playerBarn.players]
+                        .sort((a, b) => a.__id - b.__id)
+                        .slice(0, 250);
+                }
+                return this.game.playerBarn.players
+                    .filter((p) => p.teamId === player.teamId)
+                    .sort((a, b) => a.__id - b.__id)
+                    .slice(0, 250);
+            }
         }
     }
 

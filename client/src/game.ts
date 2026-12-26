@@ -456,6 +456,7 @@ export class Game {
                 TacticalMap?: { type: number; code: number } | null;
             };
             __warGenRadialOpen?: boolean;
+            __warGenPreserveKeys?: { keys: number[]; until: number };
         };
         if (window !== window.parent && cmdWin.__warGeneralEmbed === true && cmdWin.__cmdVisible !== false) {
             const kb = cmdWin.__warGenCustomBinds || {};
@@ -463,7 +464,24 @@ export class Game {
                 ? new InputValue(kb.TacticalMap.type as InputType, Number(kb.TacticalMap.code))
                 : new InputValue(InputType.Key, Key.G);
             if (this.m_input.isInputValuePressed(tacBind)) {
-                window.parent.postMessage({ type: "cmd_toggle_tactical_map" }, "*");
+                const moveInputs = [Input.MoveUp, Input.MoveDown, Input.MoveLeft, Input.MoveRight];
+                const heldMoveKeys: number[] = [];
+                for (const mIn of moveInputs) {
+                    const bind = this.m_inputBinds.getBind(mIn);
+                    if (bind && bind.type === InputType.Key && this.m_input.keyDown(bind.code)) {
+                        heldMoveKeys.push(bind.code);
+                    }
+                }
+                if (heldMoveKeys.length > 0) {
+                    cmdWin.__warGenPreserveKeys = {
+                        keys: [...heldMoveKeys],
+                        until: Date.now() + 450,
+                    };
+                }
+                window.parent.postMessage({
+                    type: "cmd_toggle_tactical_map",
+                    heldMoveKeys,
+                }, "*");
             }
             const cmdBind = kb.CommandMenu && kb.CommandMenu.type > 0
                 ? new InputValue(kb.CommandMenu.type as InputType, Number(kb.CommandMenu.code))

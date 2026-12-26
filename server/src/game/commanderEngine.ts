@@ -209,6 +209,8 @@ export function computePresetFormationPositions(
             const fOff = effForward * 0.14 + arcCurve - row * (12 * spMul);
             out.push(toWorld(fOff, sOff));
         }
+        // Order closest-to-center first so small/medium armies spawn right around the War General
+        out.sort((a, b) => Math.hypot(a.x - center.x, a.y - center.y) - Math.hypot(b.x - center.x, b.y - center.y));
     } else if (preset === "three_prong") {
         const wingOffsets = [-effSide * 0.34, 0, effSide * 0.34];
         for (let i = 0; i < n; i++) {
@@ -323,9 +325,15 @@ export function applyCommanderActionToGame(game: Game, msg: CommanderActionPriva
             v2.set(p.pos, safe);
             v2.set(p.posOld, safe);
             v2.set(p.collider.pos, safe);
+            // CRITICAL: Player.bounds is a LOCAL offset AABB centered at (0, 0) because
+            // Grid.updateObject() adds (aabb + obj.pos). Passing world coords here doubled
+            // the grid coordinates and made deployed bots invisible in visibleObjects!
             p.bounds = collider.createAabbExtents(
-                safe,
-                v2.create(GameConfig.player.maxVisualRadius, GameConfig.player.maxVisualRadius),
+                v2.create(0, 0),
+                v2.create(
+                    GameConfig.player.maxVisualRadius * p.scale,
+                    GameConfig.player.maxVisualRadius * p.scale,
+                ),
             );
             game.grid.updateObject(p);
             p.setDirty();

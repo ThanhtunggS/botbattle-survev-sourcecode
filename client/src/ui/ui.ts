@@ -488,6 +488,11 @@ export class UiManager {
         this.container.addChild(this.display.airstrikeZones);
         this.container.addChild(this.display.mapSprites);
         this.container.addChild(this.display.border);
+        if ((window as unknown as { __cmdEmbed?: boolean }).__cmdEmbed) {
+            this.minimapDisplayed = false;
+            this.container.alpha = 0;
+            this.container.visible = false;
+        }
 
         const minimapMargin = this.getMinimapMargin();
         const minimapSize = this.getMinimapSize();
@@ -786,7 +791,15 @@ export class UiManager {
         }
 
         const layoutSm = device.uiLayout == device.UiLayout.Sm;
-        const groupPlayerCount = groupInfo.playerIds.length;
+        // Hide Squad-4 panel & colored squad arrows in War General / Commander embed
+        // (entire Faction is unified as 1 team; also clamp to teamSelectors.length so 60-man groups never crash)
+        const skipSquad4Ui = Boolean(
+            (window as unknown as { __cmdEmbed?: boolean; __warGeneralEmbed?: boolean }).__cmdEmbed
+            || (window as unknown as { __warGeneralEmbed?: boolean }).__warGeneralEmbed,
+        );
+        const groupPlayerCount = skipSquad4Ui || !groupInfo
+            ? 0
+            : Math.min(groupInfo.playerIds.length, this.teamSelectors.length);
 
         for (let i = 0; i < groupPlayerCount; i++) {
             const teamElems = this.teamSelectors[i];
@@ -1862,6 +1875,13 @@ export class UiManager {
     }
 
     displayMapLarge(clear?: boolean) {
+        if ((window as unknown as { __cmdEmbed?: boolean }).__cmdEmbed) {
+            this.bigmapDisplayed = false;
+            this.minimapDisplayed = false;
+            this.container.alpha = 0;
+            this.container.visible = false;
+            return;
+        }
         this.bigmapDisplayed = !clear && !this.bigmapDisplayed;
         if (this.bigmapDisplayed) {
             this.container.alpha = 1;
@@ -1947,6 +1967,12 @@ export class UiManager {
     }
 
     displayMiniMap() {
+        if ((window as unknown as { __cmdEmbed?: boolean }).__cmdEmbed) {
+            this.minimapDisplayed = false;
+            this.container.alpha = 0;
+            this.container.visible = false;
+            return;
+        }
         if (!this.bigmapDisplayed) {
             const layoutSm = device.uiLayout == device.UiLayout.Sm;
             this.minimapDisplayed = true;

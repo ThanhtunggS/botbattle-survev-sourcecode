@@ -4,6 +4,7 @@ import { applyCommanderActionToGame, buildFactionCommanderView, buildObserverBat
 import { Game } from "../server/src/game/game.ts";
 import { SpectateAction } from "../shared/net/spectateMsg.ts";
 import { GameConfig, TeamMode } from "../shared/gameConfig.ts";
+import { collider } from "../shared/utils/collider.ts";
 import { v2 } from "../shared/utils/v2.ts";
 
 console.log("=== Test 0: Expanded 960x960 Maps & Opposite-Half 2-Faction Spawning ===");
@@ -97,17 +98,15 @@ for (const p of f1) {
     assert.equal(p.teamId, 1, `${p.name} must belong to teamId=1`);
 }
 
-// 2. Sub-groups stay <= 4 players (web-client crash invariant)
+// 2. Entire Faction is unified into ONE single Group (NO Squad-4 splitting!)
 const f1Groups = game.playerBarn.teams[0].getGroups();
-assert.ok(f1Groups.length >= 2, `Expected >=2 sub-groups for 6 players in F1, got ${f1Groups.length}`);
-for (const g of f1Groups) {
-    assert.ok(g.players.length <= 4, `Sub-group ${g.id} exceeded 4 players (${g.players.length})`);
-}
+assert.equal(f1Groups.length, 1, `Expected 1 unified group for all 6 players in F1, got ${f1Groups.length}`);
+assert.equal(f1Groups[0].players.length, 6, `Unified F1 group must contain all 6 players`);
 
-// 3. Zero friendly fire across DIFFERENT sub-groups inside Faction 1
-const f1SubA = f1[0]; // group 1
-const f1SubB = f1[4]; // group 2
-assert.notEqual(f1SubA.groupId, f1SubB.groupId, "Test sanity: F1_A and F1_E must be in different sub-groups");
+// 3. Zero friendly fire across teammates inside Faction 1
+const f1SubA = f1[0];
+const f1SubB = f1[4];
+assert.equal(f1SubA.groupId, f1SubB.groupId, "All players in Faction 1 must share the same unified groupId");
 f1SubB.pos = v2.copy(f1SubA.pos);
 const hpBefore = f1SubB.health;
 f1SubB.damage({
@@ -116,7 +115,7 @@ f1SubB.damage({
     source: f1SubA,
     dir: v2.create(1, 0),
 });
-assert.equal(f1SubB.health, hpBefore, "Cross-subgroup teammate damage inside same Faction must be 0");
+assert.equal(f1SubB.health, hpBefore, "Teammate damage inside same Faction must be 0");
 
 // 4. Native Downed + cross-subgroup Revive inside Faction 1
 const enemy = f2[0];
@@ -1125,11 +1124,42 @@ console.log("\n=== TEST 14: War General Mode (Full Lv3 + 2x SV-98 + 8x, Regicide
     assert.equal(gen1.invManager.get("painkiller"), gen1.invManager.getMaxCapacity("painkiller"));
 
     const bot1 = wg.playerBarn.addTestPlayer({ name: "F1_Guard", pos: v2.create(210, 210), group: wg1, team: wt1 });
+    bot1.commanderId = "wg_d1";
+    bot1.botUnitId = "unit_f1_guard";
     const gen2 = wg.playerBarn.addTestPlayer({ name: "Gen2", pos: v2.create(700, 700), group: wg2, team: wt2 });
     gen2.isWarGeneral = true;
     gen2.botRole = "human";
     gen2.applyWarGeneralLoadout();
     const bot2 = wg.playerBarn.addTestPlayer({ name: "F2_Guard", pos: v2.create(710, 710), group: wg2, team: wt2 });
+
+    // Regression test: deploying with "scatter" preset must keep player.bounds centered at (0, 0)
+    // so bots stay indexed at their true world pos in game.grid (never invisible!)
+    applyCommanderActionToGame(wg, {
+        gameId: wg.id,
+        action: "deploy",
+        commanderId: "wg_d1",
+        factionId: 1,
+        preset: "scatter",
+        spacing: "wide",
+    });
+    const gridNearBot1 = wg.grid.intersectAABBSet(
+        collider.createAabbExtents(bot1.pos, v2.create(20, 20)),
+    );
+    assert.equal(
+        gridNearBot1.has(bot1),
+        true,
+        "Deployed bot (scatter preset) must remain visible in spatial grid at its true world pos!",
+    );
+
+    // Verify getPlayerStatusPlayers matches client team.playerIds (only own team, sorted by __id)
+    assert.equal(wg.map.factionMode, false);
+    const statusPlayers1 = wg.modeManager.getPlayerStatusPlayers(gen1);
+    assert.equal(statusPlayers1.length, 2, "Non-faction BotBattle playerStatus must include only own team");
+    assert.deepEqual(
+        statusPlayers1.map((p) => p.__id),
+        [gen1.__id, bot1.__id].sort((a, b) => a - b),
+        "playerStatus players must be sorted ascending by __id to stay in sync with client team.playerIds",
+    );
 
     wg.commanderPhase = "combat";
     wg.started = true;

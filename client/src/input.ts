@@ -80,6 +80,21 @@ export class InputHandler {
         this.mouseWheelState = 0;
         this.touches.length = 0;
         this.lostFocus = true;
+
+        // Preserve held movement keys across seamless War General Play <-> Tactical Map focus transitions
+        const preserve = (
+            window as unknown as {
+                __warGenPreserveKeys?: { keys: number[]; until: number };
+            }
+        ).__warGenPreserveKeys;
+        if (preserve && Date.now() < preserve.until && Array.isArray(preserve.keys)) {
+            for (const kc of preserve.keys) {
+                if (Number.isFinite(kc) && kc > 0) {
+                    this.keys[kc] = true;
+                    this.keysOld[kc] = true;
+                }
+            }
+        }
     }
 
     // Call at the end of every frame

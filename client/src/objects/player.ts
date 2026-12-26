@@ -850,11 +850,16 @@ export class Player implements AbstractObject {
         this.noCeilingRevealTicker -= dt;
 
         // Update nameTex
-        const activeGroupId = playerBarn.getPlayerInfo(activeId).groupId;
+        const activeInfo = playerBarn.getPlayerInfo(activeId);
         const playerInfo = playerBarn.getPlayerInfo(this.__id);
-        const inSameGroup = playerInfo.groupId == activeGroupId;
+        const inSameGroup = playerInfo.groupId == activeInfo.groupId;
+        const inSameTeam = Boolean(
+            playerInfo.teamId
+            && activeInfo.teamId
+            && playerInfo.teamId === activeInfo.teamId,
+        );
         this.nameText.text = playerInfo.name;
-        this.nameText.visible = !isActivePlayer && inSameGroup;
+        this.nameText.visible = !isActivePlayer && (inSameGroup || inSameTeam);
 
         // Locate nearby obstacles that may play interaction effects
         let insideObstacle: Obstacle | null = null;
@@ -1490,9 +1495,12 @@ export class Player implements AbstractObject {
             this.updateFrozenImage = false;
         }
 
-        if (map.factionMode && !outfitDef.ghillie) {
+        const isEmbedBattle = Boolean(
+            (window as unknown as { __cmdEmbed?: boolean }).__cmdEmbed,
+        );
+        if ((map.factionMode || isEmbedBattle) && !outfitDef.ghillie) {
             const playerInfo = playerBarn.getPlayerInfo(this.__id);
-            const teamId = playerInfo.teamId;
+            const teamId = Math.max(1, playerInfo.teamId || 1);
 
             const teamSprites = map.potatoMode
                 ? ["player-patch-01po.img", "player-patch-02po.img"]
@@ -1510,7 +1518,9 @@ export class Player implements AbstractObject {
             if (map.potatoMode) {
                 this.patchSprite.tint = 0xffffff;
             } else {
-                const tint = GameConfig.teamColors[teamIdx];
+                const extraColors = [0xcc0000, 0x0077ee, 0xf59e0b, 0xa855f7, 0x10b981];
+                const tint = GameConfig.teamColors[teamId - 1]
+                    ?? extraColors[(teamId - 1) % extraColors.length];
                 this.patchSprite.tint = tint;
             }
         } else {
